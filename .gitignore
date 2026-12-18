@@ -1,0 +1,14 @@
+# 运行时生成（本地索引、缓存、个人配置、日志等，不纳入版本管理）
+EveryNothing.idx
+EveryNothing.idx.tmp
+EveryNothing.icons
+EveryNothing.ini
+*.log
+*.exe
+
+# 构建 / 调试产物
+_build/
+debug/
+
+# 本地旧截图（正式截图在 docs/screenshots）
+/screenshots/

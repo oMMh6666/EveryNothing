@@ -15,8 +15,10 @@ namespace EveryNothing
         public string[] WildTerms = new string[0];
         public string[] NegTerms = new string[0];
         public string[][] ExtGroups = new string[0][];
-        public string[][] PathChains = new string[0][];
+        public PathChain[] PathChains = new PathChain[0];
         public WildPath[] WildPaths = new WildPath[0];
+        /// <summary>以“盘符:”开头的路径条件：必须从路径开头严格匹配。</summary>
+        public AnchoredPath[] AnchoredPaths = new AnchoredPath[0];
         /// <summary>菜单栏文件类型分类（文档/图片/视频/音频/其他）编译后的过滤条件。</summary>
         public sealed class CategoryFilter
         {
@@ -47,7 +49,8 @@ namespace EveryNothing
             {
                 return SubTerms.Length == 1 && SubTerms[0].Length > 0 && !SubInPath[0]
                     && WildTerms.Length == 0 && NegTerms.Length == 0 && ExtGroups.Length == 0
-                    && PathChains.Length == 0 && WildPaths.Length == 0 && !FilesOnly && !FoldersOnly;
+                    && PathChains.Length == 0 && WildPaths.Length == 0 && AnchoredPaths.Length == 0
+                    && !FilesOnly && !FoldersOnly;
             }
         }
 
@@ -72,7 +75,7 @@ namespace EveryNothing
             {
                 return SubTerms.Length == 0 && WildTerms.Length == 0 && NegTerms.Length == 0
                     && ExtGroups.Length == 0 && PathChains.Length == 0 && WildPaths.Length == 0
-                    && !FilesOnly && !FoldersOnly;
+                    && AnchoredPaths.Length == 0 && !FilesOnly && !FoldersOnly;
             }
         }
 
@@ -92,13 +95,13 @@ namespace EveryNothing
                 if (!SameArr(prev.ExtGroups[k], next.ExtGroups[k])) return false;
             if (prev.PathChains.Length > next.PathChains.Length) return false;
             for (int k = 0; k < prev.PathChains.Length; k++)
-                if (!SameArr(prev.PathChains[k], next.PathChains[k])) return false;
+                if (!string.Equals(prev.PathChains[k].Key, next.PathChains[k].Key, StringComparison.Ordinal)) return false;
             if (prev.WildPaths.Length > next.WildPaths.Length) return false;
             for (int k = 0; k < prev.WildPaths.Length; k++)
-            {
-                if (prev.WildPaths[k].Pattern != next.WildPaths[k].Pattern) return false;
-                if (!SameArr(prev.WildPaths[k].Ancestors, next.WildPaths[k].Ancestors)) return false;
-            }
+                if (!string.Equals(prev.WildPaths[k].Key, next.WildPaths[k].Key, StringComparison.Ordinal)) return false;
+            if (prev.AnchoredPaths.Length > next.AnchoredPaths.Length) return false;
+            for (int k = 0; k < prev.AnchoredPaths.Length; k++)
+                if (!string.Equals(prev.AnchoredPaths[k].Key, next.AnchoredPaths[k].Key, StringComparison.Ordinal)) return false;
             if (next.SubTerms.Length < prev.SubTerms.Length) return false;
             for (int k = 0; k < prev.SubTerms.Length; k++)
             {
@@ -128,14 +131,38 @@ namespace EveryNothing
         {
             public string[] Ancestors;   // 需要依次出现在祖先链上的路径分段（不含目标自身）
             public string Pattern;       // 目标自身名称的通配符
+            public bool LeadSep;         // 词以分隔符开头：第一个祖先分段必须对齐目录名开头
+            public string Key;           // 规范化键，用于 CanNarrow 比较
         }
+
+        /// <summary>不含盘符的路径条件（如 \Windows\ 或 财务部\2024）。</summary>
+        public sealed class PathChain
+        {
+            public string[] Parts;
+            public bool LeadSep;         // 词以 \ 或 / 开头：首段从目录名开头对齐
+            public bool TrailSep;        // 词以 \ 或 / 结尾：末段对齐目录名结尾
+            public string Key;
+        }
+
+        /// <summary>以“盘符:”开头的路径条件：整个路径必须从开头（盘符根）严格前缀匹配。</summary>
+        public sealed class AnchoredPath
+        {
+            public string Key;
+            public string Drive;         // 如 "C:"
+            public string[] Rest;        // 盘符之后的路径分段
+            public bool TrailingSep;     // 以分隔符结尾：末段需完整匹配目录名
+            public bool LastIsWildcard;  // 末段含通配符且不以分隔符结尾：匹配节点自身名称
+        }
+
+        [ThreadStatic] private static int[] t_ancChain;
 
         public bool IsEmpty
             {
                 get
                 {
                     return SubTerms.Length == 0 && WildTerms.Length == 0 && ExtGroups.Length == 0
-                        && PathChains.Length == 0 && WildPaths.Length == 0 && FilterPatterns.Length == 0
+                        && PathChains.Length == 0 && WildPaths.Length == 0 && AnchoredPaths.Length == 0
+                        && FilterPatterns.Length == 0
                         && CategoryPatterns.Length == 0 && CategoryExcludePatterns.Length == 0
                         && !FilesOnly && !FoldersOnly;
                 }
@@ -176,8 +203,10 @@ namespace EveryNothing
             }
             List<string> sub = new List<string>(), neg = new List<string>(), wild = new List<string>();
             List<bool> subPath = new List<bool>();
-            List<string[]> exts = new List<string[]>(), chains = new List<string[]>();
+            List<string[]> exts = new List<string[]>();
+            List<PathChain> chains = new List<PathChain>();
             List<WildPath> wildPaths = new List<WildPath>();
+            List<AnchoredPath> anchored = new List<AnchoredPath>();
 
             foreach (string token in Tokenize(q.Raw))
             {
@@ -198,7 +227,7 @@ namespace EveryNothing
                     {
                         // file:xxx / folder:xxx 后面还可以跟条件
                         if (negative) neg.Add(body);
-                        else AddTerm(body, false, matchPathDefault, sub, subPath, wild, chains, wildPaths);
+                        else AddTerm(body, false, matchPathDefault, sub, subPath, wild, chains, wildPaths, anchored);
                     }
                     // 如果同时出现 file: 和 folder: 则不冲突处理：二者都要求 → 无结果（Match 中自然过滤）
                     continue;
@@ -223,12 +252,12 @@ namespace EveryNothing
                     if (body.Length > 0)
                     {
                         if (negative) neg.Add(body);
-                        else AddPathTerm(body, chains, wildPaths);
+                        else AddPathTerm(body, chains, wildPaths, anchored);
                     }
                     continue;
                 }
                 if (negative) { neg.Add(t); continue; }
-                AddTerm(t, false, matchPathDefault, sub, subPath, wild, chains, wildPaths);
+                AddTerm(t, false, matchPathDefault, sub, subPath, wild, chains, wildPaths, anchored);
             }
 
             q.SubTerms = sub.ToArray();
@@ -238,17 +267,19 @@ namespace EveryNothing
             q.ExtGroups = exts.ToArray();
             q.PathChains = chains.ToArray();
             q.WildPaths = wildPaths.ToArray();
+            q.AnchoredPaths = anchored.ToArray();
             return q;
         }
 
         private static void AddTerm(string t, bool negative, bool matchPathDefault,
-            List<string> sub, List<bool> subPath, List<string> wild, List<string[]> chains, List<WildPath> wildPaths)
+            List<string> sub, List<bool> subPath, List<string> wild, List<PathChain> chains,
+            List<WildPath> wildPaths, List<AnchoredPath> anchored)
         {
             if (t.Length == 0) return;
             // 含路径分隔符 → 路径条件（可能最后一段是通配符，如 W:\采购部\*.pdf）
             if (t.IndexOf('\\') >= 0 || t.IndexOf('/') >= 0)
             {
-                AddPathTerm(t, chains, wildPaths);
+                AddPathTerm(t, chains, wildPaths, anchored);
                 return;
             }
             if (t.IndexOf('*') >= 0 || t.IndexOf('?') >= 0) { wild.Add(t); return; }
@@ -256,24 +287,67 @@ namespace EveryNothing
             subPath.Add(matchPathDefault);
         }
 
-        private static void AddPathTerm(string t, List<string[]> chains, List<WildPath> wildPaths)
+        private static bool HasWildcard(string s)
         {
+            return s != null && (s.IndexOf('*') >= 0 || s.IndexOf('?') >= 0);
+        }
+
+        private static bool IsAsciiLetter(char c)
+        {
+            return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+        }
+
+        private static void AddPathTerm(string t, List<PathChain> chains, List<WildPath> wildPaths,
+            List<AnchoredPath> anchored)
+        {
+            bool leadingSep = t.Length > 0 && (t[0] == '\\' || t[0] == '/');
             bool trailingSep = t.Length > 0 && (t[t.Length - 1] == '\\' || t[t.Length - 1] == '/');
+            // 盘符 + 冒号开头（如 C:\Windows\）：必须从路径开头严格匹配
+            if (t.Length >= 3 && IsAsciiLetter(t[0]) && t[1] == ':' && (t[2] == '\\' || t[2] == '/'))
+            {
+                string norm = t.Replace('/', '\\');
+                string[] rawParts = norm.Split(new[] { '\\' }, StringSplitOptions.RemoveEmptyEntries);
+                AnchoredPath ap = new AnchoredPath();
+                ap.Drive = rawParts[0];
+                ap.Rest = new string[rawParts.Length - 1];
+                Array.Copy(rawParts, 1, ap.Rest, 0, ap.Rest.Length);
+                ap.TrailingSep = trailingSep;
+                ap.LastIsWildcard = !trailingSep && ap.Rest.Length > 0 && HasWildcard(ap.Rest[ap.Rest.Length - 1]);
+                ap.Key = "A|" + norm.ToLowerInvariant();
+                anchored.Add(ap);
+                return;
+            }
             string[] parts = t.Split(new[] { '\\', '/' }, StringSplitOptions.RemoveEmptyEntries);
-            if (parts.Length == 0) { chains.Add(new[] { t }); return; }
+            if (parts.Length == 0)
+            {
+                PathChain empty = new PathChain();
+                empty.Parts = new[] { t };
+                empty.LeadSep = leadingSep;
+                empty.TrailSep = trailingSep;
+                empty.Key = "C|0|0|" + t.ToLowerInvariant();
+                chains.Add(empty);
+                return;
+            }
 
             string last = parts[parts.Length - 1];
-            if (!trailingSep && (last.IndexOf('*') >= 0 || last.IndexOf('?') >= 0) && parts.Length >= 1)
+            if (!trailingSep && HasWildcard(last))
             {
                 // 最后一段是通配符：它匹配节点自身名称，前面的分段匹配祖先链
                 WildPath wp = new WildPath();
                 wp.Pattern = last;
                 wp.Ancestors = new string[parts.Length - 1];
                 Array.Copy(parts, 0, wp.Ancestors, 0, parts.Length - 1);
+                wp.LeadSep = leadingSep;
+                wp.Key = "W|" + (leadingSep ? "1" : "0") + "|" + string.Join("\\", parts).ToLowerInvariant();
                 wildPaths.Add(wp);
                 return;
             }
-            chains.Add(parts);
+            PathChain pc = new PathChain();
+            pc.Parts = parts;
+            pc.LeadSep = leadingSep;
+            pc.TrailSep = trailingSep;
+            pc.Key = "C|" + (leadingSep ? "1" : "0") + (trailingSep ? "1" : "0") + "|" + string.Join("\\", parts).ToLowerInvariant();
+            chains.Add(pc);
         }
 
         public bool Match(FileIndex idx, int i)
@@ -324,7 +398,7 @@ namespace EveryNothing
             for (int k = 0; k < SubTerms.Length; k++)
             {
                 if (name.IndexOf(SubTerms[k], StringComparison.OrdinalIgnoreCase) >= 0) continue;
-                if (SubInPath[k] && ChainMatch(idx, i, Single(SubTerms[k]))) continue;
+                if (SubInPath[k] && ChainMatchFrom(idx, i, Single(SubTerms[k]), false, false)) continue;
                 return false;
             }
             for (int k = 0; k < WildTerms.Length; k++)
@@ -345,6 +419,9 @@ namespace EveryNothing
                 if (!ok) return false;
             }
 
+            for (int k = 0; k < AnchoredPaths.Length; k++)
+                if (!AnchoredMatch(idx, i, AnchoredPaths[k])) return false;
+
             for (int k = 0; k < PathChains.Length; k++)
                 if (!ChainMatch(idx, i, PathChains[k])) return false;
 
@@ -352,7 +429,7 @@ namespace EveryNothing
             {
                 WildPath wp = WildPaths[k];
                 if (!WildcardMatch(name, wp.Pattern)) return false;
-                if (wp.Ancestors.Length > 0 && !ChainMatchFrom(idx, idx.Parent[i], wp.Ancestors)) return false;
+                if (wp.Ancestors.Length > 0 && !ChainMatchFrom(idx, idx.Parent[i], wp.Ancestors, wp.LeadSep, true)) return false;
             }
 
             return true;
@@ -379,47 +456,119 @@ namespace EveryNothing
         private static string[] Single(string s) { return new[] { s }; }
 
         /// <summary>向上逐级匹配路径分段（不构造完整路径字符串）。</summary>
-        public static bool ChainMatch(FileIndex idx, int node, string[] parts)
+        public static bool ChainMatch(FileIndex idx, int node, PathChain pc)
         {
-            return ChainMatchFrom(idx, node, parts);
+            return ChainMatchFrom(idx, node, pc.Parts, pc.LeadSep, pc.TrailSep);
         }
 
-        public static bool ChainMatchFrom(FileIndex idx, int start, string[] parts)
+        /// <summary>不含盘符的路径条件：逐级向上按分段匹配（允许分段之间隔着若干层目录）。
+        /// 分段按其在词中的位置对齐目录名边界：开头带 \ 的首段需从目录名开头匹配，
+        /// 后面还有分段（或以 \ 结尾）的末段需匹配到目录名结尾，其余为子串匹配。</summary>
+        public static bool ChainMatchFrom(FileIndex idx, int start, string[] parts, bool leadSep, bool tailSep)
         {
             if (parts.Length == 0) return true;
             if (start < 0) return false;
-            int k = parts.Length - 1;
+            int m = parts.Length;
+            int k = m - 1;
             for (int p = start; p >= 0 && k >= 0; p = idx.Parent[p])
             {
                 string name = idx.Name[p];
-                int end = name.Length;
-                while (k >= 0)
+                if (name == null) continue;
+                // 根节点名称可能自带多段路径（如 UNC 根 "\\server\share\" 或 "D:\Folder\"），拆成虚拟分段逐段匹配
+                if (name.IndexOf('\\') >= 0 || name.IndexOf('/') >= 0)
                 {
-                    int found = LastIndexOfBefore(name, parts[k], end);
-                    if (found < 0) break;
-                    end = found;
-                    k--;
-                    if (end == 0) break;
+                    string[] segs = name.Split(new[] { '\\', '/' }, StringSplitOptions.RemoveEmptyEntries);
+                    for (int s = segs.Length - 1; s >= 0 && k >= 0; s--)
+                        if (PartMatchesSegment(segs[s], parts[k], k, m, leadSep, tailSep)) k--;
+                    continue;
                 }
+                if (PartMatchesSegment(name, parts[k], k, m, leadSep, tailSep)) k--;
             }
             return k < 0;
         }
 
-        /// <summary>在 s 的 [0, endExclusive) 范围内从后往前找 part（忽略大小写）。</summary>
-        private static int LastIndexOfBefore(string s, string part, int endExclusive)
+        /// <summary>路径分段是否匹配某个目录名（按边界对齐要求做全名/前缀/后缀/子串比较）。</summary>
+        private static bool PartMatchesSegment(string name, string part, int k, int m, bool leadSep, bool tailSep)
         {
-            if (part.Length == 0) return endExclusive;
-            int last = Math.Min(endExclusive, s.Length) - part.Length;
-            for (int i = last; i >= 0; i--)
+            bool alignStart = k > 0 || leadSep;
+            bool alignEnd = k < m - 1 || tailSep;
+            bool wild = HasWildcard(part);
+            if (alignStart && alignEnd)
+                return wild ? WildcardMatch(name, part) : string.Equals(name, part, StringComparison.OrdinalIgnoreCase);
+            if (wild)
             {
-                bool ok = true;
-                for (int j = 0; j < part.Length; j++)
-                {
-                    if (char.ToLowerInvariant(s[i + j]) != char.ToLowerInvariant(part[j])) { ok = false; break; }
-                }
-                if (ok) return i;
+                if (alignStart) return WildcardMatch(name, part.EndsWith("*", StringComparison.Ordinal) ? part : part + "*");
+                return WildcardMatch(name, part.StartsWith("*", StringComparison.Ordinal) ? part : "*" + part);
             }
-            return -1;
+            if (alignStart) return name.StartsWith(part, StringComparison.OrdinalIgnoreCase);
+            if (alignEnd) return name.EndsWith(part, StringComparison.OrdinalIgnoreCase);
+            return name.IndexOf(part, StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        /// <summary>目录名是否完整匹配一个路径分段（不含通配符时按目录名整体相等比较）。</summary>
+        private static bool SegmentFullMatch(string name, string part)
+        {
+            if (name == null) return false;
+            if (HasWildcard(part)) return WildcardMatch(name, part);
+            return string.Equals(name, part, StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>盘符锚定路径：从索引根（如 C:\）开始逐段严格前缀匹配，不允许在路径中间出现。</summary>
+        private static bool AnchoredMatch(FileIndex idx, int node, AnchoredPath ap)
+        {
+            int[] chain = t_ancChain;
+            if (chain == null) { chain = new int[64]; t_ancChain = chain; }
+            int depth = 0;
+            int p = node;
+            while (p >= 0 && depth < 100000)
+            {
+                if (depth >= chain.Length)
+                {
+                    Array.Resize(ref chain, chain.Length * 2);
+                    t_ancChain = chain;
+                }
+                chain[depth++] = p;
+                p = idx.Parent[p];
+            }
+            if (depth == 0) return false;
+
+            // 根节点名称形如 "C:\" 或 "D:\Folder\"
+            string rootName = idx.Name[chain[depth - 1]];
+            if (rootName == null) return false;
+            string[] rootParts = rootName.Split(new[] { '\\', '/' }, StringSplitOptions.RemoveEmptyEntries);
+            if (rootParts.Length == 0 || !string.Equals(rootParts[0], ap.Drive, StringComparison.OrdinalIgnoreCase)) return false;
+            int r = rootParts.Length - 1;          // 根节点自身带有的子目录层数
+
+            string[] rest = ap.Rest;
+            int m = rest.Length;
+            if (m == 0) return true;               // 仅 "C:\"：该盘下所有条目
+
+            // 路径分段序列：先根节点自带的子目录，再逐层到目标节点；长度 L = r + (depth - 1)
+            int L = r + depth - 1;
+
+            if (ap.LastIsWildcard)
+            {
+                if (L < m) return false;           // 祖先层数 L-1 需容纳前 m-1 段
+                for (int j = 0; j < m - 1; j++)
+                {
+                    string seg = j < r ? rootParts[j + 1] : idx.Name[chain[depth - j + r - 2]];
+                    if (!SegmentFullMatch(seg, rest[j])) return false;
+                }
+                string targetName = idx.Name[node];
+                return targetName != null && WildcardMatch(targetName, rest[m - 1]);
+            }
+
+            if (L < m) return false;
+            for (int j = 0; j < m - 1; j++)
+            {
+                string seg = j < r ? rootParts[j + 1] : idx.Name[chain[depth - j + r - 2]];
+                if (!SegmentFullMatch(seg, rest[j])) return false;
+            }
+            string lastName = (m - 1) < r ? rootParts[m] : idx.Name[chain[depth - (m - 1) + r - 2]];
+            string lastSeg = rest[m - 1];
+            if (ap.TrailingSep) return SegmentFullMatch(lastName, lastSeg);
+            if (HasWildcard(lastSeg)) return lastName != null && WildcardMatch(lastName, lastSeg);
+            return lastName != null && lastName.StartsWith(lastSeg, StringComparison.OrdinalIgnoreCase);
         }
 
         public static string GetExtension(string name)

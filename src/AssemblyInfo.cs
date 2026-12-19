@@ -4,6 +4,6 @@ using System.Reflection;
 [assembly: AssemblyDescription("本地索引式文件名搜索工具，针对网络盘优化")]
 [assembly: AssemblyProduct("EveryNothing")]
 [assembly: AssemblyCopyright("")]
-[assembly: AssemblyVersion("1.0.0.0")]
-[assembly: AssemblyFileVersion("1.0.0.0")]
+[assembly: AssemblyVersion("1.0.1.0")]
+[assembly: AssemblyFileVersion("1.0.1.0")]
 [assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.6.2", FrameworkDisplayName = ".NET Framework 4.6.2")]

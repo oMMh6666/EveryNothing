@@ -234,6 +234,8 @@ namespace EveryNothing
             lv.MouseDoubleClick += (s, e) => { if (e.Button == MouseButtons.Left) OpenSelected(false); };
             lv.KeyDown += OnListKeyDown;
             lv.MouseDown += OnListMouseDown;
+            lv.MouseMove += OnListMouseMove;
+            lv.MouseUp += OnListMouseUp;
             lv.Resize += (s, e) =>
             {
                 // 横向滚动条出现/消失也会触发 Resize，但只改变高度不改变宽度；
@@ -2180,8 +2182,22 @@ namespace EveryNothing
             }
         }
 
+        private bool listDragPending;
+        private Point listDragStart;
+        private int listDragStartRow = -1;
+
         private void OnListMouseDown(object sender, MouseEventArgs e)
         {
+            if (e.Button == MouseButtons.Left)
+            {
+                // 虚拟列表在部分系统下不会触发 ListView.ItemDrag，这里自己做拖动阈值检测
+                ListViewHitTestInfo dragHit = lv.HitTest(e.Location);
+                listDragStart = e.Location;
+                listDragStartRow = dragHit.Item != null ? dragHit.Item.Index : -1;
+                listDragPending = dragHit.Item != null;
+                return;
+            }
+            listDragPending = false;
             if (e.Button != MouseButtons.Right) return;
             ListViewHitTestInfo hit = lv.HitTest(e.Location);
             if (hit.Item == null) return;
@@ -2195,6 +2211,59 @@ namespace EveryNothing
                 catch { }
             }
             ShowContextMenu(e.Location);
+        }
+
+        private void OnListMouseMove(object sender, MouseEventArgs e)
+        {
+            if (!listDragPending || e.Button != MouseButtons.Left) return;
+            Size dragSize = SystemInformation.DragSize;
+            if (Math.Abs(e.X - listDragStart.X) < dragSize.Width
+                && Math.Abs(e.Y - listDragStart.Y) < dragSize.Height) return;
+            listDragPending = false;
+            StartListDrag();
+        }
+
+        private void OnListMouseUp(object sender, MouseEventArgs e)
+        {
+            listDragPending = false;
+        }
+
+        /// <summary>把选中的一行或多行结果以标准文件拖放格式（CF_HDROP / FileDrop）拖到其他程序。</summary>
+        private void StartListDrag()
+        {
+            if (view == null || view.Length == 0) return;
+            List<int> rows = new List<int>();
+            try
+            {
+                foreach (int i in lv.SelectedIndices)
+                    if (i >= 0 && i < view.Length) rows.Add(i);
+            }
+            catch { }
+            if (rows.Count == 0 && listDragStartRow >= 0 && listDragStartRow < view.Length)
+                rows.Add(listDragStartRow);
+            if (rows.Count == 0) return;
+            rows.Sort();
+            FileIndex src = viewSourceIndex ?? index;
+            if (src == null) return;
+            string[] paths = new string[rows.Count];
+            int count = 0;
+            for (int k = 0; k < rows.Count; k++)
+            {
+                string p = src.GetPath(view[rows[k]]);
+                if (!string.IsNullOrEmpty(p)) paths[count++] = p;
+            }
+            if (count == 0) return;
+            if (count != paths.Length) Array.Resize(ref paths, count);
+            try
+            {
+                DataObject data = new DataObject();
+                data.SetData(DataFormats.FileDrop, paths);
+                lv.DoDragDrop(data, DragDropEffects.Copy);
+            }
+            catch (Exception ex)
+            {
+                try { stMid.Text = "拖出失败：" + ex.Message; } catch { }
+            }
         }
 
         private void ShowContextMenu(Point pt)

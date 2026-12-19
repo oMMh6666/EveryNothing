@@ -692,11 +692,11 @@ namespace EveryNothing
         {
             if (q.FilterPatterns.Length == 0) return null;
             byte[] m = idx.ExcludedMask;
-            if (m != null && idx.ExcludedMaskKey == q.FilterKey) return m;
+            if (m != null && idx.ExcludedMaskKey == q.FilterKey && m.Length >= idx.Count) return m;
             lock (idx)
             {
                 m = idx.ExcludedMask;
-                if (m != null && idx.ExcludedMaskKey == q.FilterKey) return m;
+                if (m != null && idx.ExcludedMaskKey == q.FilterKey && m.Length >= idx.Count) return m;
                 int n = idx.Count;
                 byte[] mask = new byte[n];
                 string[] pats = q.FilterPatterns;
@@ -729,11 +729,11 @@ namespace EveryNothing
         {
             if (!q.HasCategory) return null;
             byte[] m = idx.CategoryMask;
-            if (m != null && idx.CategoryMaskKey == q.CategoryKey) return m;
+            if (m != null && idx.CategoryMaskKey == q.CategoryKey && m.Length >= idx.Count) return m;
             lock (idx)
             {
                 m = idx.CategoryMask;
-                if (m != null && idx.CategoryMaskKey == q.CategoryKey) return m;
+                if (m != null && idx.CategoryMaskKey == q.CategoryKey && m.Length >= idx.Count) return m;
                 int n = idx.Count;
                 byte[] mask = new byte[n];
                 string[] names = idx.Name;
@@ -785,14 +785,15 @@ namespace EveryNothing
                 for (int i = 0; i < n; i++) if (d0[i] == 0) id[pos++] = i;
                 return id;
             }
-            EnsureFilterMask(idx, q);
+            byte[] mask = EnsureFilterMask(idx, q);
             byte[] catMask = EnsureCategoryMask(idx, q);
             bool hasCat = q.HasCategory;
-            bool simple = q.IsSimpleSingleTerm && (!hasCat || (catMask != null && idx.CategoryMaskKey == q.CategoryKey && catMask.Length >= n));
+            bool maskOk = mask != null && mask.Length >= n;
+            bool catOk = catMask != null && catMask.Length >= n;
+            bool simple = q.IsSimpleSingleTerm
+                && (q.FilterPatterns.Length == 0 || maskOk)
+                && (!hasCat || catOk);
             string term = simple ? q.SubTerms[0] : null;
-            byte[] mask = idx.ExcludedMask;
-            bool maskOk = mask != null && idx.ExcludedMaskKey == q.FilterKey && mask.Length >= n;
-            bool catOk = catMask != null && idx.CategoryMaskKey == q.CategoryKey && catMask.Length >= n;
             byte[] dead = idx.Dead;
             string[] names = idx.Name;
             int chunks = (n + ChunkSize - 1) / ChunkSize;
@@ -840,15 +841,16 @@ namespace EveryNothing
             if (order == null) return new int[0];
             int total = order.Length;
             if (total == 0) return new int[0];
-            EnsureFilterMask(idx, q);
             int n = idx.Count;
+            byte[] mask = EnsureFilterMask(idx, q);
             byte[] catMask = EnsureCategoryMask(idx, q);
             bool hasCat = q.HasCategory;
-            bool simple = q.IsSimpleSingleTerm && (!hasCat || (catMask != null && idx.CategoryMaskKey == q.CategoryKey && catMask.Length >= n));
+            bool maskOk = mask != null && mask.Length >= n;
+            bool catOk = catMask != null && catMask.Length >= n;
+            bool simple = q.IsSimpleSingleTerm
+                && (q.FilterPatterns.Length == 0 || maskOk)
+                && (!hasCat || catOk);
             string term = simple ? q.SubTerms[0] : null;
-            byte[] mask = idx.ExcludedMask;
-            bool maskOk = mask != null && idx.ExcludedMaskKey == q.FilterKey && mask.Length >= n;
-            bool catOk = catMask != null && idx.CategoryMaskKey == q.CategoryKey && catMask.Length >= n;
             byte[] dead = idx.Dead;
             string[] names = idx.Name;
             int chunks = (total + ChunkSize - 1) / ChunkSize;

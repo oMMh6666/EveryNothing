@@ -131,6 +131,7 @@ namespace EveryNothing
         private bool exiting;
         private bool trayTipShown;
         private bool wasMinimized;
+        private bool pendingListSync;
         private bool loadingIndex;
         private bool firstResultsShown;
         private bool keepViewOnNextSearch;   // 实时补丁刷新时保留滚动位置，不跳回顶部
@@ -209,6 +210,23 @@ namespace EveryNothing
                 {
                     wasMinimized = false;
                     InputGuard.Arm(400);
+                    // 最小化期间后台刷新结果时不要动原生列表（窗口客户区为 0×0，填行/TopItem 容易失效或抛 NRE）；
+                    // 这里先记下待同步，等窗口恢复后再把 view 同步进列表并重画，避免“有对象数但列表空白”。
+                    try
+                    {
+                        BeginInvoke(new Action(() =>
+                        {
+                            try
+                            {
+                                SyncPendingList();
+                                ForceVisibleRedraw(-1);
+                                SchedulePaintFix();
+                                if (lv != null && lv.IsHandleCreated) lv.InvalidateScrollBars();
+                            }
+                            catch { }
+                        }));
+                    }
+                    catch { }
                 }
             };
         }
@@ -769,6 +787,11 @@ namespace EveryNothing
                     if (topOverride >= 0) top = topOverride;
                     else { try { top = (int)Native.SendMessage(lv.Handle, Native.LVM_GETTOPINDEX, IntPtr.Zero, IntPtr.Zero); } catch { top = 0; } }
                     if (top < 0 || top >= n) top = 0;
+                    if (!lv.VirtualMode && lv.Items.Count > 0 && top >= lv.Items.Count)
+                    {
+                        try { Native.SendMessage(lv.Handle, Native.LVM_ENSUREVISIBLE, IntPtr.Zero, IntPtr.Zero); } catch { }
+                        top = 0;
+                    }
                     int rows = 0;
                     try { rows = (int)Native.SendMessage(lv.Handle, Native.LVM_GETCOUNTPERPAGE, IntPtr.Zero, IntPtr.Zero); } catch { rows = 0; }
                     // 再用窗口高度估算一遍取较大值：ListView 刚换完数据时 GETCOUNTPERPAGE 可能返回 0/-1
@@ -1772,7 +1795,19 @@ namespace EveryNothing
                 }
             }
 
+            // 最小化 / 窗口客户区为 0 时不要操作原生 ListView：此刻插入/清空行或设置 TopItem
+            // 会留下空白列表，甚至触发 ListView.set_TopItem 的 NullReferenceException。
+            // 先更新 view 与状态栏，等窗口恢复后在 Resize 里把 view 同步进列表。
+            if (WindowState == FormWindowState.Minimized || (lv != null && lv.IsHandleCreated && lv.ClientSize.Height <= 0 && WindowState != FormWindowState.Normal))
+            {
+                pendingListSync = true;
+                UpdateStatusText();
+                DebugDiag.Event("apply", "窗口最小化，延后同步列表 rows=" + order.Length + "，耗时=" + applySw.ElapsedMilliseconds + "ms");
+                return;
+            }
+
             // 注意：不要先把 VirtualListSize 设成 0 再设回去。
+            pendingListSync = false;
             // 原生 ListView 在 LVS_OWNERDATA 下会缓存旧行数据，count 归零再变大时
             // 不会重新请求可见行，导致顶部一片空白直到滚动。这里改为：
             // 直接设新计数 → 清空选择 → 仅对当前可见页 LVM_REDRAWITEMS 强制重取 → 滚回顶部 → 重绘。
@@ -1818,10 +1853,28 @@ namespace EveryNothing
                         // “未将对象引用设置到对象的实例”，这里判空后再定位
                         if (newTop > 0 && newTop < lv.Items.Count)
                         {
-                            ListViewItem it = lv.Items[newTop];
-                            if (it != null) lv.TopItem = it;
+                            // 窗口最小化 / 句柄重建期间 lv.TopItem 内部会抛 NullReferenceException，
+                            // 且该异常发生在属性 setter 内部，单纯判断 item != null 挡不住；失败则回退原生消息定位。
+                            try
+                            {
+                                ListViewItem it = lv.Items[newTop];
+                                if (it != null) lv.TopItem = it;
+                                else Native.SendMessage(lv.Handle, Native.LVM_ENSUREVISIBLE, (IntPtr)newTop, IntPtr.Zero);
+                            }
+                            catch
+                            {
+                                try
+                                {
+                                    if (lv.IsHandleCreated)
+                                        Native.SendMessage(lv.Handle, Native.LVM_ENSUREVISIBLE, (IntPtr)newTop, IntPtr.Zero);
+                                }
+                                catch { }
+                            }
                         }
-                        else if (lv.Items.Count > 0) lv.EnsureVisible(0);
+                        else if (lv.Items.Count > 0)
+                        {
+                            try { lv.EnsureVisible(0); } catch { }
+                        }
                     }
                     else if (lv.Items.Count > 0)
                     {
@@ -1849,12 +1902,12 @@ namespace EveryNothing
                         if (newTop < 0) newTop = 0;
                         // 虚拟模式下 Items 集合为空，不能访问 lv.Items[newTop]；用 LVM_ENSUREVISIBLE 定位锚点行
                         if (newTop > 0) Native.SendMessage(lv.Handle, Native.LVM_ENSUREVISIBLE, (IntPtr)newTop, IntPtr.Zero);
-                        else lv.EnsureVisible(0);
+                        else { try { lv.EnsureVisible(0); } catch { } }
                     }
                     else
                     {
-                        Native.ClearSelection(lv.Handle);
-                        lv.EnsureVisible(0);
+                        try { Native.ClearSelection(lv.Handle); } catch { }
+                        try { lv.EnsureVisible(0); } catch { }
                     }
                 }
             }
@@ -1894,6 +1947,57 @@ namespace EveryNothing
 
             UpdateStatusText();
             DebugDiag.Event("apply", "完成 rows=" + order.Length + "，耗时=" + applySw.ElapsedMilliseconds + "ms，virtual=" + lv.VirtualMode + "，top=" + SafeTopIndex());
+        }
+
+        /// <summary>窗口最小化期间结果被更新时只改了 view；恢复窗口后把当前 view 重新填进列表。</summary>
+        private void SyncPendingList()
+        {
+            if (!pendingListSync) return;
+            pendingListSync = false;
+            if (lv == null || !lv.IsHandleCreated) return;
+            int[] v = view ?? new int[0];
+            int cols = lv.Columns.Count;
+            if (cols < 1) cols = visibleCols.Count > 0 ? visibleCols.Count : 1;
+            lv.HoldOverlays = true;
+            lv.BeginUpdate();
+            try
+            {
+                try { Native.ClearSelection(lv.Handle); } catch { }
+                const int NonVirtualLimit = 3000;
+                bool useVirtual = v.Length > NonVirtualLimit;
+                if (!useVirtual)
+                {
+                    if (lv.VirtualMode)
+                    {
+                        lv.VirtualMode = false;
+                        try { Native.SendMessage(lv.Handle, 0x000B, IntPtr.Zero, IntPtr.Zero); } catch { }
+                    }
+                    lv.Items.Clear();
+                    for (int i = 0; i < v.Length; i++)
+                    {
+                        ListViewItem it = BuildItem(i, cols);
+                        if (it != null) lv.Items.Add(it);
+                    }
+                    if (lv.Items.Count > 0) { try { lv.EnsureVisible(0); } catch { } }
+                }
+                else
+                {
+                    if (!lv.VirtualMode)
+                    {
+                        lv.Items.Clear();
+                        lv.VirtualMode = true;
+                        try { Native.SendMessage(lv.Handle, 0x000B, IntPtr.Zero, IntPtr.Zero); } catch { }
+                    }
+                    lv.VirtualListSize = v.Length;
+                    try { lv.EnsureVisible(0); } catch { }
+                }
+            }
+            finally { lv.EndUpdate(); }
+            lv.HoldOverlays = false;
+            try { lv.InvalidateScrollBars(); } catch { }
+            ForceVisibleRedraw(0);
+            SchedulePaintFix();
+            UpdateStatusText();
         }
 
         private string SafeTopIndex()
@@ -1942,7 +2046,9 @@ namespace EveryNothing
         private string TypeName(string name, bool isDir)
         {
             if (isDir) return "文件夹";
+            name = name ?? "";
             string ext = CompiledQuery.GetExtension(name);
+            if (ext == null) ext = "";
             string t;
             if (typeMap.TryGetValue(ext, out t)) return t;
             try { t = Native.GetTypeName(ext); } catch { t = ""; }
@@ -1956,8 +2062,13 @@ namespace EveryNothing
         private string CellText(int colId, int n)
         {
             FileIndex idx = index;
-            if (idx == null || n < 0 || n >= idx.Count || n >= idx.Name.Length || n >= idx.Flags.Length
-                || n >= idx.Size.Length || n >= idx.MTime.Length || n >= idx.CTime.Length || n >= idx.ATime.Length || n >= idx.Attr.Length)
+            if (idx == null || n < 0 || n >= idx.Count) return "";
+            string[] names = idx.Name;
+            byte[] flags = idx.Flags;
+            long[] sizes = idx.Size, mtimes = idx.MTime, ctimes = idx.CTime, atimes = idx.ATime;
+            uint[] attrs = idx.Attr;
+            if (names == null || flags == null || sizes == null || mtimes == null || ctimes == null || atimes == null || attrs == null
+                || n >= names.Length || n >= flags.Length || n >= sizes.Length || n >= mtimes.Length || n >= ctimes.Length || n >= atimes.Length || n >= attrs.Length)
                 return "";
             bool isDir = idx.IsDir(n);
             switch (colId)
@@ -2049,7 +2160,7 @@ namespace EveryNothing
 
         private int GetIconIndex(string name, bool isDir)
         {
-            string key = isDir ? "<dir>" : CompiledQuery.GetExtension(name).ToLowerInvariant();
+            string key = isDir ? "<dir>" : CompiledQuery.GetExtension(name ?? "").ToLowerInvariant();
             int idx;
             if (iconMap.TryGetValue(key, out idx)) return idx;
             if (iconMap.Count > 300) return 0;

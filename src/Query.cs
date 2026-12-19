@@ -573,6 +573,7 @@ namespace EveryNothing
 
         public static string GetExtension(string name)
         {
+            if (string.IsNullOrEmpty(name)) return "";
             int dot = name.LastIndexOf('.');
             if (dot <= 0) return "";
             if (dot == name.Length - 1) return "";

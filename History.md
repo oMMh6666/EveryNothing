@@ -2,6 +2,32 @@
 
 按时间倒序排列，最新的修复放在最上面。
 
+## 2026-12-20：修复最小化刷新结果时 ListView.TopItem 空引用异常 — 版本 1.1.1.0
+
+**问题**
+
+- 程序运行较长时间、窗口最小化或处于后台时，实时补丁/扫描触发搜索结果刷新，报错弹窗出现 `System.NullReferenceException: 未将对象引用设置到对象的实例`。
+- 错误报告 `E-20261219-195002-001.txt` 调用栈指向 `System.Windows.Forms.ListView.set_TopItem` → `EveryNothing.MainForm.ApplyResults`。
+
+**原因**
+
+- 结果少于 3000 项时会切换为非虚拟模式并逐行填充 `lv.Items`；保持滚动位置时调用 `lv.TopItem = lv.Items[newTop]`。
+- 窗口最小化（`ClientSize=0×0`）或列表句柄刚重建时，`ListView.TopItem` 属性 setter 内部可能抛出 `NullReferenceException`，即使外部已经判断 `ListViewItem != null` 也无法阻止，未捕获导致 `Application.ThreadException` 弹窗。
+
+**修复**
+
+- `src/MainForm.cs`
+  - `ApplyResults` 非虚拟模式定位顶部行时，对 `lv.Items[newTop]` 和 `lv.TopItem` 赋值整体增加异常保护；失败时回退 `LVM_ENSUREVISIBLE` 原生消息定位。
+  - 虚拟模式/顶部与底部定位中的 `EnsureVisible`、`ClearSelection` 等界面操作补充异常保护，避免后台刷新或最小化期间因原生控件状态异常中断 UI 线程。
+  - 窗口最小化/客户区为 0×0 时不再操作原生 `ListView`：`ApplyResults` 只更新结果集 `view` 和状态栏并标记待同步，窗口恢复后再由 `SyncPendingList` 重新填充列表并重绘，避免最小化期间填行出现“状态栏有对象数但列表空白”，同时避开 `ListView.set_TopItem` 空引用。
+  - 审计 debug 目录其余 6 份 `E-20261218-*.txt` 崩溃报告（均为 v1.0.0 的 `MainForm.TypeName` 空引用）：`TypeName`、`CellText`、`GetIconIndex`、`CompiledQuery.GetExtension` 全面补齐空值与数组越界防御（`name ?? ""`、数组空引用检查、扩展名为空直接返回）。
+- 文件版本 / 产品版本更新为 `1.1.1.0`。
+
+**验证**
+
+- 构建后文件版本/产品版本为 `1.1.1.0`。
+- 最小化窗口后执行搜索并在后台实时补丁刷新结果（结果数从 1 项变为 2 项），程序保持运行、debug 目录未新增错误报告；恢复窗口后重新同步列表并重绘，列表正常显示 2 行，不出现空白。
+
 ## 2026-12-19：修复搜索时 *.lnk 过滤失效 + 支持结果拖放到其他程序 — 版本 1.1.0.0
 
 **问题**

@@ -280,8 +280,9 @@ namespace EveryNothing
             searchBox = new Panel();
             searchBox.Dock = DockStyle.Fill;
             searchBox.BackColor = SystemColors.Window;
-            searchBox.Padding = new Padding(6, 1, 4, 1);
+            searchBox.Padding = new Padding(6, 2, 4, 2);
             searchBox.Paint += PaintSearchBorder;
+            searchBox.Resize += (s, e) => LayoutSearchBox();
 
             search = new TextBox();
             search.BorderStyle = BorderStyle.None;
@@ -396,6 +397,7 @@ namespace EveryNothing
                 }
                 if (stLeft != null) stLeft.Width = Dpi.Scale(260);
                 if (stRight != null) stRight.Width = Dpi.Scale(130);
+                LayoutSearchBox();
                 UpdateCategoryIcon();
                 LayoutColumns();
             }
@@ -437,13 +439,29 @@ namespace EveryNothing
             }
         }
 
+        /// <summary>计算搜索输入框高度并在搜索框内垂直居中定位（含边框留白，随字体和 DPI 自适应）。</summary>
+        private void LayoutSearchBox()
+        {
+            if (searchBox == null || search == null) return;
+            int left = string.IsNullOrEmpty(activeCategory) ? Dpi.Scale(6) : Dpi.Scale(24);
+            int right = Dpi.Scale(4);
+            int boxH = searchBox.ClientSize.Height;
+            // PreferredHeight 为字体首选高度（未加额外余量时 96 DPI 下约 17px，原生光标线约 19px）；
+            // 额外留 2×缩放系数 的余量，再取整分配到上下内边距，使编辑行在搜索框内居中且底部不被裁切。
+            int textH = Math.Max(1, search.PreferredHeight + Dpi.Scale(2));
+            int extra = Math.Max(0, boxH - textH);
+            int top = Math.Max(1, (extra + 1) / 2);
+            int bottom = Math.Max(1, boxH - textH - top);
+            Padding pad = new Padding(left, top, right, bottom);
+            if (searchBox.Padding != pad) searchBox.Padding = pad;
+            searchBox.Invalidate();
+        }
+
         /// <summary>分类筛选开启时给搜索框左侧留出图标位置，关闭时恢复普通无图标文本框。</summary>
         private void UpdateCategoryIcon()
         {
             if (searchBox == null) return;
-            int left = string.IsNullOrEmpty(activeCategory) ? Dpi.Scale(6) : Dpi.Scale(24);
-            if (searchBox.Padding.Left != left) searchBox.Padding = new Padding(left, Dpi.Scale(1), Dpi.Scale(4), Dpi.Scale(1));
-            searchBox.Invalidate();
+            LayoutSearchBox();
         }
 
         private void UpdateCaption()

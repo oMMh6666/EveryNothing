@@ -2435,7 +2435,13 @@ namespace EveryNothing
                 }
                 else
                 {
-                    Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
+                    if (index.IsDir(n))
+                    {
+                        // 目录路径末尾没有反斜杠时，若同目录下恰好有同名 .exe（如 LiteSMB 与 LiteSMB.exe），
+                        // ShellExecute 会优先解析成同名程序而不是文件夹；目录一律显式交给 explorer 打开。
+                        Process.Start("explorer.exe", "\"" + path + "\"");
+                    }
+                    else Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
                 }
             }
             catch (Exception ex)

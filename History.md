@@ -2,6 +2,26 @@
 
 按时间倒序排列，最新的修复放在最上面。
 
+## 2026-12-20：修复双击文件夹结果却启动同名程序 — 版本 1.1.2.0
+
+**问题**
+
+- 搜索 `litesmb` 时第 1 项是文件夹 `D:\DSH\SMB\LiteSMB`，双击后没有打开文件夹，反而启动了同目录下的 `LiteSMB.exe`。
+
+**原因**
+
+- 索引中目录节点的路径（`FileIndex.GetPath`）不带末尾反斜杠，单条结果打开时统一走 `Process.Start(new ProcessStartInfo(path) { UseShellExecute = true })`。
+- 当目录 `D:\DSH\SMB\LiteSMB` 与同名程序 `D:\DSH\SMB\LiteSMB.exe` 并存时，Windows ShellExecute 对无扩展名的路径会优先解析为同名 `.exe`，于是启动了程序而不是打开文件夹。
+
+**修复**
+
+- `src/MainForm.cs` 的 `OpenSelected`：单条结果若 `index.IsDir(n)` 为真，改为显式调用 `explorer.exe "<目录路径>"` 打开文件夹；文件仍走 ShellExecute 打开。
+- 版本号更新为 `1.1.2.0`。
+
+**验证**
+
+- 构建后文件版本/产品版本为 `1.1.2.0`；验证存在同名目录与程序的场景下双击目录结果打开资源管理器文件夹而非启动同名程序。
+
 ## 2026-12-20：修复最小化刷新结果时 ListView.TopItem 空引用异常 — 版本 1.1.1.0
 
 **问题**

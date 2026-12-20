@@ -274,7 +274,7 @@ namespace EveryNothing
             searchPanel.Dock = DockStyle.Top;
             // 这里是 96 DPI 设计值，高 DPI 下由 AutoScaleMode.Dpi 统一放大（内边距在 Load 里按实际 DPI 再校准一次）
             searchPanel.Height = 30;
-            searchPanel.Padding = new Padding(6, 4, 6, 2);
+            searchPanel.Padding = new Padding(6, 3, 6, 3);
             searchPanel.BackColor = SystemColors.Control;
 
             searchBox = new Panel();
@@ -285,6 +285,10 @@ namespace EveryNothing
 
             search = new TextBox();
             search.BorderStyle = BorderStyle.None;
+            // 单行 TextBox 默认 AutoSize=true 会把高度锁死在字体首选高度（96 DPI 下约 17px），
+            // 即使 Dock=Fill 也不会撑满搜索框，导致光标/文字顶在搜索框上沿、下缘被裁切；
+            // 关闭 AutoSize 后由 Dock 撑满内层区域，原生单行 EDIT 会在可用高度内垂直居中绘制。
+            search.AutoSize = false;
             search.Dock = DockStyle.Fill;
             search.Font = new Font(Font.FontFamily, Font.Size + 1.0f);
             search.TextChanged += (s, e) =>
@@ -388,7 +392,7 @@ namespace EveryNothing
                 if (searchPanel != null)
                 {
                     searchPanel.Height = Dpi.Scale(30);
-                    searchPanel.Padding = new Padding(Dpi.Scale(6), Dpi.Scale(4), Dpi.Scale(6), Dpi.Scale(2));
+                    searchPanel.Padding = new Padding(Dpi.Scale(6), Dpi.Scale(3), Dpi.Scale(6), Dpi.Scale(3));
                 }
                 if (stLeft != null) stLeft.Width = Dpi.Scale(260);
                 if (stRight != null) stRight.Width = Dpi.Scale(130);

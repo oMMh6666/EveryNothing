@@ -267,23 +267,18 @@ namespace EveryNothing
 
         private void AddRoot()
         {
-            using (FolderBrowserDialog dlg = new FolderBrowserDialog())
+            string p = ModernFolderPicker.Pick(Handle, "选择要建立索引的目录（网络盘请先映射好盘符）");
+            if (!string.IsNullOrEmpty(p))
             {
-                dlg.Description = "选择要建立索引的目录（网络盘请先映射好盘符）";
-                dlg.ShowNewFolderButton = false;
-                if (dlg.ShowDialog(this) == DialogResult.OK)
+                if (!p.EndsWith("\\")) p += "\\";
+                bool dup = false;
+                foreach (string r in roots)
+                    if (string.Equals(r, p, StringComparison.OrdinalIgnoreCase)) { dup = true; break; }
+                if (!dup)
                 {
-                    string p = dlg.SelectedPath;
-                    if (!p.EndsWith("\\")) p += "\\";
-                    bool dup = false;
-                    foreach (string r in roots)
-                        if (string.Equals(r, p, StringComparison.OrdinalIgnoreCase)) { dup = true; break; }
-                    if (!dup)
-                    {
-                        roots.Add(p);
-                        list.Items.Add(p);
-                        NeedsRebuild = true;
-                    }
+                    roots.Add(p);
+                    list.Items.Add(p);
+                    NeedsRebuild = true;
                 }
             }
         }

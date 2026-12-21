@@ -14,6 +14,8 @@ namespace EveryNothing
         public volatile string CurrentDir;
         public volatile bool Finished;
         public string Error;
+        /// <summary>扫描过程中周期性回调的部分索引快照（仅在需要边扫描边显示时设置）。</summary>
+        public Action<FileIndex> Snapshot;
     }
 
     internal struct DirTask
@@ -201,8 +203,45 @@ namespace EveryNothing
                 threads[i] = th;
                 workersLeft++;
             }
+            // 扫描中定期发布“已提交节点”的只读快照，供界面边扫描边显示结果
+            ManualResetEventSlim pubStop = null;
+            Thread pubThread = null;
+            if (prog.Snapshot != null)
+            {
+                pubStop = new ManualResetEventSlim(false);
+                pubThread = new Thread(() =>
+                {
+                    int last = 0;
+                    while (true)
+                    {
+                        int wait = last > 1000000 ? 2000 : (last > 200000 ? 1000 : 400);
+                        if (pubStop.Wait(wait)) break;
+                        if (ct.IsCancellationRequested) break;
+                        try
+                        {
+                            int safe = store.StablePrefix(last);
+                            if (safe <= last) continue;
+                            last = safe;
+                            FileIndex snap = store.ToIndex(safe);
+                            snap.Roots = rs.ToArray();
+                            snap.ScannedAt = DateTime.Now.Ticks;
+                            prog.Snapshot(snap);
+                        }
+                        catch { }
+                    }
+                });
+                pubThread.IsBackground = true;
+                pubThread.Priority = ThreadPriority.BelowNormal;
+                pubThread.Start();
+            }
+
             foreach (Thread th in threads) th.Start();
             foreach (Thread th in threads) th.Join();
+            if (pubStop != null)
+            {
+                pubStop.Set();
+                if (pubThread != null) pubThread.Join(500);
+            }
 
             prog.Finished = true;
             FileIndex final = store.ToIndex();

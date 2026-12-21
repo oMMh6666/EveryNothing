@@ -42,12 +42,14 @@ namespace EveryNothing
                 try { e.SetObserved(); } catch { }
             };
             
+            // 单例按程序所在目录区分：不同目录（不同 config.json）的拷贝可各自独立运行，互不唤醒干扰
+            string instanceKey = BuildInstanceKey(Config.AppDir);
             bool createdNew;
-            singleInstance = CreateSingletonMutex(out createdNew);
+            singleInstance = CreateSingletonMutex(instanceKey, out createdNew);
             if (!createdNew)
             {
-                // 已经有实例在运行：用全局事件叫醒它并立刻退出，保证始终只有一个进程
-                if (!SignalExisting()) ActivateExisting();
+                // 同一目录已经有实例在运行：用事件叫醒它并立刻退出
+                if (!SignalExisting(instanceKey)) ActivateExisting();
                 return 0;
             }
 
@@ -56,7 +58,7 @@ namespace EveryNothing
             Config cfg = Config.Load();
             SearchEngine.MaxThreads = cfg.SearchThreads;
             MainForm form = new MainForm(cfg);
-            EventWaitHandle showEvent = CreateShowEvent();
+            EventWaitHandle showEvent = CreateShowEvent(instanceKey);
             if (showEvent != null)
             {
                 Thread waiter = new Thread(() =>
@@ -94,18 +96,33 @@ namespace EveryNothing
 
         private const string ShowEventName = @"EveryNothing_ShowEvent_9C1F";
 
-        private static EventWaitHandle CreateShowEvent()
+        /// <summary>用程序目录生成稳定的短哈希，让不同目录的拷贝拥有各自独立的单例/唤醒事件。</summary>
+        private static string BuildInstanceKey(string dir)
         {
-            try { return new EventWaitHandle(false, EventResetMode.AutoReset, @"Global\" + ShowEventName); }
+            string s = (dir ?? "").TrimEnd('\\', '/').ToLowerInvariant();
+            ulong h = 14695981039346656037UL;
+            foreach (char ch in s)
+            {
+                h ^= ch;
+                h *= 1099511628211UL;
+            }
+            return h.ToString("X16");
+        }
+
+        private static EventWaitHandle CreateShowEvent(string key)
+        {
+            string name = ShowEventName + "_" + key;
+            try { return new EventWaitHandle(false, EventResetMode.AutoReset, @"Global\" + name); }
             catch { }
-            try { return new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\" + ShowEventName); }
+            try { return new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\" + name); }
             catch { return null; }
         }
 
-        /// <summary>第二实例：打开全局事件并 Set() 一下，已有实例的等待线程会立刻恢复主窗口。</summary>
-        private static bool SignalExisting()
+        /// <summary>第二实例：打开同目录的事件并 Set() 一下，已有实例的等待线程会立刻恢复主窗口。</summary>
+        private static bool SignalExisting(string key)
         {
-            string[] names = { @"Global\" + ShowEventName, @"Local\" + ShowEventName };
+            string name = ShowEventName + "_" + key;
+            string[] names = { @"Global\" + name, @"Local\" + name };
             foreach (string n in names)
             {
                 try
@@ -121,10 +138,10 @@ namespace EveryNothing
             return false;
         }
 
-        /// <summary>全局命名互斥体做单例：Global\ 前缀才能跨登录会话生效；普通用户无权限时退回 Local\。</summary>
-        private static Mutex CreateSingletonMutex(out bool createdNew)
+        /// <summary>按程序目录命名的互斥体做单例：Global\ 前缀才能跨登录会话生效；普通用户无权限时退回 Local\。</summary>
+        private static Mutex CreateSingletonMutex(string key, out bool createdNew)
         {
-            const string name = @"EveryNothing_SingleInstance_9C1F";
+            string name = @"EveryNothing_SingleInstance_9C1F_" + key;
             try
             {
                 return new Mutex(true, @"Global\" + name, out createdNew);

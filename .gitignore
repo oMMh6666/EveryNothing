@@ -9,6 +9,8 @@ EveryNothing.ini
 # 构建 / 调试产物
 _build/
 debug/
+Hooks/
+dist/
 
 # 本地旧截图（正式截图在 docs/screenshots）
 /screenshots/

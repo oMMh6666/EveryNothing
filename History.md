@@ -2,6 +2,38 @@
 
 按时间倒序排列，最新的修复放在最上面。
 
+## 2026-12-21：v2.0 大版本 — 新增资源管理器追踪与全自动对话框定位 — 版本 2.0.0.0
+
+**新增功能**
+
+- **资源管理器追踪（核心更新）**
+  - 「工具」下拉菜单最下方新增 `资源管理器追踪` 勾选菜单项（上方带分隔线），默认不启用，配置项为 `explorer_track`。
+  - 启用后通过 ShellWindows COM 持续跟踪最后可用的资源管理器定位目录；资源管理器窗口关闭后保留最后路径。
+  - 自动监视系统标准对话框：`OpenFileDialog`（打开文件）、`SaveFileDialog`（保存文件）、现代 `IFileOpenDialog`（`FOS_PICKFOLDERS` 选择文件夹）、旧式 `FolderBrowserDialog`（选择文件夹），对话框出现时自动定位，无需点击按钮或右键。
+  - 定位规则：打开对话框前若前台是 EveryNothing 且结果列表选中了目录/文件，则定位到该选中位置（文件定位到父目录并选中文件）；若 EveryNothing 在托盘或前台为其他程序/资源管理器，则回退到最后可用的资源管理器目录。
+  - 新增 32/64 位原生 Hook 组件（`Hooks\EveryNothingHook32/64.dll`、`Hooks\EveryNothingHookHost32/64.exe`），通过 `IShellBrowser::BrowseObject` 等方式直接在目标对话框内导航；原生不可用时回退 UI Automation 路径。
+  - EveryNothing 选中项变化、资源管理器切换目录时追踪路径实时更新；所有对话框内操作均为全自动。
+- **文件类型分类新增「压缩包」**
+  - `config.json` 内置分类新增「压缩包」，包含 `zip/zipx/rar/7z/tar/gz/tgz/bz2/tbz/tbz2/xz/txz/zst/lz4/lzma/lz/z/cab/arj/lzh/lha/ace/iso/jar/war` 等常见压缩包格式。
+- **`config.json` 热加载**
+  - 运行中每 500ms 检查同目录 `config.json` 的修改时间/大小，文件稳定变化后自动重新读取分类、重建菜单栏分类项并刷新搜索，无需重启。
+- **选项“添加目录”改用现代选择框**
+  - 由旧式 `FolderBrowserDialog` 改为现代 `IFileOpenDialog`（`FOS_PICKFOLDERS`）目录选择框。
+
+**体验与修复**
+
+- **无配置默认索引根调整**：没有任何配置时不再自动加入 `W:\` 和当前用户目录，只在 `C:\` 存在时默认索引 `C:\`。
+- **首次扫描渐进显示**：`NodeStore` 增加节点提交标记，扫描线程周期性发布已提交节点的只读快照；界面在首次无索引扫描时边扫描边显示已索引结果和计数，不再长时间只显示“更新数据库…”且列表空白。
+- **单实例按程序目录区分**：互斥体和唤醒事件使用程序所在目录哈希命名，不同目录的拷贝可独立运行并读取各自同目录的 `config.json`，不会互相唤醒干扰；同一目录内仍保持单实例。
+- **选项添加目录** 使用新 `ModernFolderPicker` 封装；构建脚本加入 `native\build_native.ps1` 原生 Hook 构建步骤，发布包包含 `EveryNothing.exe`、`Hooks\` 和默认 `config.json`（不包含本机 `EveryNothing.ini` / 索引 / 缓存）。
+- 版本号更新为 `2.0.0.0`。
+
+**验证**
+
+- 原生 Hook 测试 12/12 通过（含 32 位、旧式 FolderBrowserDialog、托盘回退等场景）；实际应用端到端日志确认 `method=native source=own_app_file`。
+- 干净目录首次启动仅生成 `roots=C:\` 配置；启动后约 4 秒列表已显示约 99 万项并持续更新，完成后约 210 万项。
+- 运行中修改 `config.json` 增删分类，菜单自动重建（无需重启）；现代文件夹选择框已接入选项添加目录。
+
 ## 2026-12-20：搜索框光标继续下移到垂直居中 — 版本 1.1.4.0
 
 **问题**

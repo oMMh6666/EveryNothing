@@ -88,6 +88,10 @@ namespace EveryNothing
         private ScanProgress progress;
         private Thread scanThread;
         private CancellationTokenSource scanCts;
+        private int scanGen;
+        private bool progressiveInstalled;
+        private ProgressiveSnap pendingProgressive;
+        private int progressiveQueued;
         private int loadGen;
         private LocalWatcher localWatcher;
         private readonly object livePatchLock = new object();
@@ -103,8 +107,18 @@ namespace EveryNothing
         private ToolStripMenuItem viewMenu;
         private ToolStripMenuItem miMatchPath;
         private ToolStripMenuItem miStatusBar;
+        private ToolStripMenuItem miExplorerTrack;
+        private ExplorerTrackService explorerTracker;
+        private volatile FocusedSelection lastTrackedSelection;
+        private IntPtr lvHandleForTracker;
         private string activeCategory;   // 菜单栏“文档/图片/视频/音频/其他”当前选中的分类，null = 不限制
         private readonly List<ToolStripMenuItem> categoryMenus = new List<ToolStripMenuItem>();
+        private System.Windows.Forms.Timer categoryCfgTimer;
+        private DateTime categoryCfgWrite = DateTime.MinValue;
+        private long categoryCfgLen = -1;
+        private bool categoryCfgPending;
+        private DateTime categoryCfgPendingWrite = DateTime.MinValue;
+        private long categoryCfgPendingLen = -2;
                 private Font catFontBold;
         private int searchEnterTick;
         private readonly List<ToolStripMenuItem> miSortCols = new List<ToolStripMenuItem>();
@@ -195,6 +209,7 @@ namespace EveryNothing
                 ApplyDpiMetrics();
                 ApplyTheme();
                 StartLocalWatcher();
+                ApplyExplorerTrackState();
                 BeginInvoke(new Action(() => { try { search.Focus(); } catch { } }));
                 BeginLoadIndex();
             };
@@ -260,7 +275,8 @@ namespace EveryNothing
                 // 只有真正宽度变了才重新分配拉伸列，避免滚动条显隐引起列宽来回抖动
                 try { if (lv.ClientSize.Width != lastLayoutWidth) LayoutColumns(); } catch { }
             };
-            lv.SelectedIndexChanged += (s, e) => UpdateStatusText();
+            lv.SelectedIndexChanged += (s, e) => { UpdateStatusText(); RefreshTrackerSelectionCache(); };
+            lv.HandleCreated += (s, e) => { try { lvHandleForTracker = lv.Handle; } catch { } };
 
             icons = new ImageList();
             icons.ColorDepth = ColorDepth.Depth32Bit;
@@ -382,6 +398,7 @@ namespace EveryNothing
             persistTimer.Start();
 
             RebuildColumns();
+            StartCategoryWatch();
         }
 
         /// <summary>WinForms 的 AutoScaleMode.Dpi 只按比例放大控件边界，内边距/工具条项目宽度等
@@ -532,6 +549,15 @@ namespace EveryNothing
             tools.DropDownItems.Add(new ToolStripSeparator());
             tools.DropDownItems.Add(Item("立即增量刷新(&U)", (s, e) => StartScan(false), Keys.None));
             tools.DropDownItems.Add(Item("重建索引（全量）(&R)", (s, e) => StartScan(true), Keys.None));
+            tools.DropDownItems.Add(new ToolStripSeparator());
+            // 放在“工具”菜单最下方，上方用分隔线隔开（checkbox，默认不勾选）
+            miExplorerTrack = Item("资源管理器追踪(&E)", (s, e) =>
+            {
+                cfg.ExplorerTrack = !cfg.ExplorerTrack;
+                miExplorerTrack.Checked = cfg.ExplorerTrack;
+                ApplyExplorerTrackState();
+            }, Keys.None);
+            tools.DropDownItems.Add(miExplorerTrack);
 
             ToolStripMenuItem help = new ToolStripMenuItem("帮助(&H)");
             help.DropDownItems.Add(Item("使用说明(&H)", (s, e) => ShowHelp(), Keys.None));
@@ -585,6 +611,66 @@ namespace EveryNothing
             UpdateCategoryIcon();
         }
 
+        /// <summary>监听同目录 config.json 的变化：文件改动后自动重新读取分类并重建菜单，无需重启。</summary>
+        private void StartCategoryWatch()
+        {
+            SampleCategoryConfigStamp();
+            categoryCfgTimer = new System.Windows.Forms.Timer();
+            categoryCfgTimer.Interval = 500;
+            categoryCfgTimer.Tick += (s, e) => CheckCategoryConfigChanged();
+            categoryCfgTimer.Start();
+        }
+
+        private void SampleCategoryConfigStamp()
+        {
+            try
+            {
+                FileInfo fi = new FileInfo(Config.CategoriesPath);
+                if (fi.Exists)
+                {
+                    categoryCfgWrite = fi.LastWriteTimeUtc;
+                    categoryCfgLen = fi.Length;
+                }
+                else
+                {
+                    categoryCfgWrite = DateTime.MinValue;
+                    categoryCfgLen = -1;
+                }
+            }
+            catch { }
+        }
+
+        private void CheckCategoryConfigChanged()
+        {
+            try
+            {
+                FileInfo fi = new FileInfo(Config.CategoriesPath);
+                DateTime wt = fi.Exists ? fi.LastWriteTimeUtc : DateTime.MinValue;
+                long len = fi.Exists ? fi.Length : -1;
+                if (wt == categoryCfgWrite && len == categoryCfgLen)
+                {
+                    categoryCfgPending = false;
+                    return;
+                }
+                // 等文件时间/大小连续两次检查一致，避开编辑器正在写文件的中间状态
+                if (!categoryCfgPending || wt != categoryCfgPendingWrite || len != categoryCfgPendingLen)
+                {
+                    categoryCfgPending = true;
+                    categoryCfgPendingWrite = wt;
+                    categoryCfgPendingLen = len;
+                    return;
+                }
+                categoryCfgPending = false;
+                categoryCfgWrite = wt;
+                categoryCfgLen = len;
+                if (!cfg.ReloadCategories()) return;
+                DebugDiag.Trace("config", "检测到 config.json 变化，重建分类菜单：" + string.Join(" / ", cfg.CategoryNames));
+                RebuildCategoryMenus();
+                DoSearch();
+            }
+            catch (Exception ex) { DebugDiag.Report(ex, "CheckCategoryConfigChanged"); }
+        }
+
         private void ToggleCategory(string name)
         {
             activeCategory = string.Equals(activeCategory, name, StringComparison.Ordinal) ? null : name;
@@ -633,9 +719,153 @@ namespace EveryNothing
             status.Visible = cfg.ShowStatusBar;
             if (miStatusBar != null) miStatusBar.Checked = cfg.ShowStatusBar;
             if (miMatchPath != null) miMatchPath.Checked = cfg.MatchPath;
+            if (miExplorerTrack != null) miExplorerTrack.Checked = cfg.ExplorerTrack;
             UpdateSortChecks();
             LayoutColumns();
         }
+
+        /// <summary>根据 cfg.ExplorerTrack 启动或停止“资源管理器追踪”服务（勾选后才装钩子、显示浮层按钮）。</summary>
+        private void ApplyExplorerTrackState()
+        {
+            if (miExplorerTrack != null) miExplorerTrack.Checked = cfg.ExplorerTrack;
+            try
+            {
+                if (cfg.ExplorerTrack)
+                {
+                    if (explorerTracker == null)
+                    {
+                        ExplorerTrackService svc = new ExplorerTrackService(Handle, GetFocusedSelectionForTracker);
+                        svc.Start();
+                        explorerTracker = svc;
+                        if (stMid != null) stMid.Text = "资源管理器追踪已启用：打开/聚焦系统文件对话框时自动定位（也可在对话框空白处右键手动定位）";
+                    }
+                }
+                else
+                {
+                    if (explorerTracker != null)
+                    {
+                        ExplorerTrackService old = explorerTracker;
+                        explorerTracker = null;
+                        old.Dispose();
+                    }
+                    if (stMid != null) stMid.Text = "资源管理器追踪已关闭";
+                }
+            }
+            catch (Exception ex)
+            {
+                DebugDiag.Trace("extrack", "ApplyExplorerTrackState error: " + ex.Message);
+                try { if (explorerTracker != null) { ExplorerTrackService old = explorerTracker; explorerTracker = null; old.Dispose(); } } catch { }
+            }
+        }
+
+        /// <summary>供追踪服务读取当前结果列表中聚焦/选中的目录或文件；无选中项返回 null。</summary>
+        internal FocusedSelection GetFocusedSelectionForTracker()
+        {
+            try
+            {
+                if (IsDisposed || Disposing) return null;
+                FileIndex idx = index;
+                int[] v = view;
+                if (idx != null && v != null && v.Length > 0)
+                {
+                    IntPtr lh = lvHandleForTracker;
+                    if (lh == IntPtr.Zero && !InvokeRequired && lv != null && lv.IsHandleCreated) lh = lv.Handle;
+                    int row = ReadFocusedRowFromHandle(lh);
+                    if (row < 0 && !InvokeRequired && lv != null)
+                    {
+                        try { if (lv.SelectedIndices.Count > 0) row = lv.SelectedIndices[0]; } catch { row = -1; }
+                    }
+                    if (row >= 0 && row < v.Length)
+                    {
+                        int node = v[row];
+                        if (node >= 0 && node < idx.Count)
+                        {
+                            string path = idx.GetPath(node);
+                            if (!string.IsNullOrEmpty(path))
+                            {
+                                FocusedSelection sel = new FocusedSelection();
+                                sel.Path = path;
+                                sel.IsDir = idx.IsDir(node);
+                                return sel;
+                            }
+                        }
+                    }
+                }
+                // 跨线程读取超时/失败时用 UI 线程维护的最近一次选中快照兜底
+                FocusedSelection cached = lastTrackedSelection;
+                if (cached != null && !string.IsNullOrEmpty(cached.Path)) return cached;
+                return null;
+            }
+            catch { return null; }
+        }
+
+        /// <summary>只读取已缓存的 ListView 句柄，不跨线程访问 WinForms 控件属性（模态文件对话框期间也可用）。</summary>
+        private static int ReadFocusedRowFromHandle(IntPtr lh)
+        {
+            if (lh == IntPtr.Zero) return -1;
+            try
+            {
+                const int LVM_GETNEXTITEM = 0x1000 + 12;
+                const int LVNI_FOCUSED = 0x1, LVNI_SELECTED = 0x2;
+                IntPtr result;
+                if (SendMessageTimeout(lh, LVM_GETNEXTITEM, new IntPtr(-1), new IntPtr(LVNI_FOCUSED | LVNI_SELECTED),
+                        0x0002 /*SMTO_ABORTIFHUNG*/, 250, out result) != IntPtr.Zero)
+                {
+                    int row = (int)result.ToInt64();
+                    if (row >= 0) return row;
+                }
+                if (SendMessageTimeout(lh, LVM_GETNEXTITEM, new IntPtr(-1), new IntPtr(LVNI_FOCUSED),
+                        0x0002, 250, out result) != IntPtr.Zero)
+                {
+                    int row = (int)result.ToInt64();
+                    if (row >= 0) return row;
+                }
+                if (SendMessageTimeout(lh, LVM_GETNEXTITEM, new IntPtr(-1), new IntPtr(LVNI_SELECTED),
+                        0x0002, 250, out result) != IntPtr.Zero)
+                {
+                    int row = (int)result.ToInt64();
+                    if (row >= 0) return row;
+                }
+            }
+            catch { }
+            return -1;
+        }
+
+        /// <summary>UI 线程更新最近一次列表聚焦/选中项，供追踪服务在模态对话框期间兜底读取。</summary>
+        private void RefreshTrackerSelectionCache()
+        {
+            try
+            {
+                if (InvokeRequired) return;
+                if (lv == null || !lv.IsHandleCreated) { lastTrackedSelection = null; return; }
+                lvHandleForTracker = lv.Handle;
+                FileIndex idx = index;
+                int[] v = view;
+                if (idx == null || v == null || v.Length == 0) { lastTrackedSelection = null; return; }
+                int row = ReadFocusedRowFromHandle(lv.Handle);
+                if (row < 0)
+                {
+                    try { if (lv.SelectedIndices.Count > 0) row = lv.SelectedIndices[0]; } catch { row = -1; }
+                }
+                if (row < 0 || row >= v.Length) { lastTrackedSelection = null; return; }
+                int node = v[row];
+                if (node < 0 || node >= idx.Count) { lastTrackedSelection = null; return; }
+                string path = idx.GetPath(node);
+                if (string.IsNullOrEmpty(path)) { lastTrackedSelection = null; return; }
+                FocusedSelection sel = new FocusedSelection();
+                sel.Path = path;
+                sel.IsDir = idx.IsDir(node);
+                lastTrackedSelection = sel;
+            }
+            catch { lastTrackedSelection = null; }
+        }
+
+        [DllImport("user32.dll", EntryPoint = "SendMessageTimeoutW", CharSet = CharSet.Unicode)]
+        private static extern IntPtr SendMessageTimeout(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam,
+            uint flags, uint timeout, out IntPtr result);
+
+        [DllImport("user32.dll", EntryPoint = "SendMessageW")]
+        private static extern IntPtr SendMessage(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam);
 
         private void UpdateSortChecks()
         {
@@ -992,7 +1222,17 @@ namespace EveryNothing
             if (cfg.Roots.Count == 0) { MessageBox.Show(this, "没有设置索引目录，请先在“工具 → 选项”中添加。", "EveryNothing"); return; }
 
             FileIndex basis = full ? null : index;
-            progress = new ScanProgress();
+            int myScanGen = ++scanGen;
+            bool progressive = index == null;   // 首次无索引扫描：边扫描边把已索引结果刷到界面
+            progressiveInstalled = false;
+            Interlocked.Exchange(ref pendingProgressive, null);
+            Interlocked.Exchange(ref progressiveQueued, 0);
+            ScanProgress prog = new ScanProgress();
+            progress = prog;
+            if (progressive)
+            {
+                prog.Snapshot = snap => QueueProgressive(myScanGen, snap);
+            }
             scanCts = new CancellationTokenSource();
             CancellationToken ct = scanCts.Token;
             // 只有首次启动、界面还没出结果时才显示“更新数据库…”；已有结果后扫描在后台静默进行，不再改写状态栏
@@ -1000,23 +1240,34 @@ namespace EveryNothing
             {
                 try { stMid.Text = "更新数据库…"; } catch { }
             }
-            DebugDiag.Event("scan", "启动扫描 full=" + full + "，basis=" + (basis == null ? "null" : basis.Count.ToString()));
+            DebugDiag.Event("scan", "启动扫描 full=" + full + "，basis=" + (basis == null ? "null" : basis.Count.ToString()) + "，progressive=" + progressive);
             Thread th = new Thread(() =>
             {
                 FileIndex ni = null;
                 Stopwatch scanSw = Stopwatch.StartNew();
-                try { ni = Scanner.Build(cfg.Roots, basis, progress, ct, cfg.ScanThreads); }
+                try { ni = Scanner.Build(cfg.Roots, basis, prog, ct, cfg.ScanThreads); }
                 catch (Exception ex)
                 {
-                    progress.Error = ex.Message;
+                    prog.Error = ex.Message;
                     DebugDiag.Report(ex, "Scanner.Build(full=" + full + ", basis=" + (basis == null ? -1 : basis.Count) + ")");
                 }
                 scanSw.Stop();
-                if (ct.IsCancellationRequested || progress.Error != null)
+                if (ct.IsCancellationRequested || prog.Error != null)
                 {
-                    progress.Finished = true;
-                    DebugDiag.Event("scan", "扫描结束(失败/取消) 耗时=" + scanSw.ElapsedMilliseconds + "ms，error=" + (progress.Error ?? ""));
-                    try { BeginInvoke(new Action(() => { stMid.Text = progress.Error != null ? "扫描失败：" + progress.Error : "扫描已取消"; })); } catch { }
+                    prog.Finished = true;
+                    DebugDiag.Event("scan", "扫描结束(失败/取消) 耗时=" + scanSw.ElapsedMilliseconds + "ms，error=" + (prog.Error ?? ""));
+                    try
+                    {
+                        BeginInvoke(new Action(() =>
+                        {
+                            if (myScanGen != scanGen) return;
+                            scanGen++;
+                            progressiveInstalled = false;
+                            Interlocked.Exchange(ref pendingProgressive, null);
+                            stMid.Text = prog.Error != null ? "扫描失败：" + prog.Error : "扫描已取消";
+                        }));
+                    }
+                    catch { }
                     return;
                 }
                 lock (indexIoLock)
@@ -1025,12 +1276,91 @@ namespace EveryNothing
                     catch (Exception ex) { DebugDiag.Report(ex, "IndexIO.Save(scan, count=" + (ni == null ? -1 : ni.Count) + ")"); }
                 }
                 DebugDiag.Event("scan", "扫描完成 " + (ni == null ? -1 : ni.Count) + " 项，耗时 " + scanSw.ElapsedMilliseconds + "ms");
-                try { BeginInvoke(new Action(() => InstallIndex(ni, false))); } catch { }
+                try
+                {
+                    BeginInvoke(new Action(() =>
+                    {
+                        if (myScanGen != scanGen) return;
+                        scanGen++;   // 作废尚未执行的渐进快照
+                        progressiveInstalled = false;
+                        Interlocked.Exchange(ref pendingProgressive, null);
+                        InstallIndex(ni, false);
+                    }));
+                }
+                catch { }
             });
             th.IsBackground = true;
             th.Priority = ThreadPriority.BelowNormal;
             scanThread = th;
             th.Start();
+        }
+
+        private sealed class ProgressiveSnap
+        {
+            public int Gen;
+            public FileIndex Index;
+        }
+
+        /// <summary>扫描线程回调：合并到“最新一张待应用快照”，避免 UI 处理慢时堆积。</summary>
+        private void QueueProgressive(int gen, FileIndex snap)
+        {
+            if (snap == null || gen != scanGen) return;
+            Interlocked.Exchange(ref pendingProgressive, new ProgressiveSnap { Gen = gen, Index = snap });
+            if (Interlocked.Exchange(ref progressiveQueued, 1) == 0)
+            {
+                try { BeginInvoke(new Action(ApplyPendingProgressive)); }
+                catch { Interlocked.Exchange(ref progressiveQueued, 0); }
+            }
+        }
+
+        private void ApplyPendingProgressive()
+        {
+            Interlocked.Exchange(ref progressiveQueued, 0);
+            ProgressiveSnap ps = Interlocked.Exchange(ref pendingProgressive, null);
+            if (ps == null || ps.Gen != scanGen || ps.Index == null) return;
+            try { InstallProgressiveIndex(ps.Index); }
+            catch (Exception ex) { DebugDiag.Report(ex, "InstallProgressiveIndex"); }
+            if (Volatile.Read(ref pendingProgressive) != null && Interlocked.Exchange(ref progressiveQueued, 1) == 0)
+            {
+                try { BeginInvoke(new Action(ApplyPendingProgressive)); }
+                catch { Interlocked.Exchange(ref progressiveQueued, 0); }
+            }
+        }
+
+        /// <summary>首次扫描中的轻量安装：边扫描边显示已有结果，不落盘、不做全量排序。</summary>
+        private void InstallProgressiveIndex(FileIndex ni)
+        {
+            if (ni == null || ni.Count == 0) return;
+            bool first = !progressiveInstalled;
+            if (first)
+            {
+                progressiveInstalled = true;
+                cachedNameOrder = null;
+                lock (baseCacheLock)
+                {
+                    cachedBaseOrder = null;
+                    cachedBaseOrderDesc = null;
+                    cachedBaseFilterKey = null;
+                    cachedBaseNodesCount = 0;
+                    baseCacheDeadDirty = false;
+                }
+                lock (categoryBaseLock) { categoryBaseCache.Clear(); }
+            }
+            else
+            {
+                // 节点号在扫描中只追加不重排：保留 base 缓存，DoSearch 会增量并入新增节点
+                cachedNameOrder = null;
+                lock (categoryBaseLock) { categoryBaseCache.Clear(); }
+            }
+            keepViewOnNextSearch = firstResultsShown && !first;
+            index = ni;
+            indexDirty = false;
+            liveStructuralDirty = false;
+            lastResultOrder = null;
+            lastResultQuery = null;
+            lastResultIndex = null;
+            DoSearch();
+            UpdateStatusText();
         }
 
         /// <summary>启动/重启本机盘实时监听（FileSystemWatcher）；网络盘不监听，仍按定时刷新。</summary>
@@ -2054,7 +2384,7 @@ namespace EveryNothing
                 if (stLeft.Text != left) stLeft.Text = left;
             }
 
-            if (progress != null && !progress.Finished && (index == null || !firstResultsShown))
+            if (progress != null && !progress.Finished && (progressiveInstalled || index == null || !firstResultsShown))
             {
                 stMid.Text = "更新数据库… " + (progress.CurrentDir ?? "") + "   已索引 " + Interlocked.Read(ref progress.Nodes).ToString("N0")
                     + "   目录 " + Interlocked.Read(ref progress.Dirs).ToString("N0");
@@ -2556,6 +2886,7 @@ namespace EveryNothing
         private void ExportCsv()
         {
             if (view.Length == 0) return;
+            try { RefreshTrackerSelectionCache(); } catch { }
             SaveFileDialog dlg = new SaveFileDialog();
             dlg.Filter = "CSV 文件 (*.csv)|*.csv";
             dlg.FileName = "EveryNothing-结果.csv";
@@ -2989,6 +3320,7 @@ namespace EveryNothing
             SaveState();
             try { if (localWatcher != null) localWatcher.Dispose(); } catch { }
             localWatcher = null;
+            try { if (explorerTracker != null) { explorerTracker.Dispose(); explorerTracker = null; } } catch { }
             try { if (searchCts != null) searchCts.Cancel(); } catch { }
             try { if (scanCts != null) scanCts.Cancel(); } catch { }
             if (trayHook != null) { try { trayHook.ReleaseHandle(); } catch { } trayHook = null; }

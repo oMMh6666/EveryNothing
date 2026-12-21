@@ -240,6 +240,7 @@ namespace EveryNothing
         public long[] ATime;
         public uint[] Attr;
         public int Count;
+        private byte[] Committed;   // 1 = 该节点字段已写完，可安全对外提供快照
         private readonly object sync = new object();
 
         public NodeStore(int capacity)
@@ -253,6 +254,7 @@ namespace EveryNothing
             CTime = new long[capacity];
             ATime = new long[capacity];
             Attr = new uint[capacity];
+            Committed = new byte[capacity];
         }
 
         private void Grow(int need)
@@ -272,6 +274,7 @@ namespace EveryNothing
                 Array.Resize(ref CTime, cap);
                 Array.Resize(ref ATime, cap);
                 Array.Resize(ref Attr, cap);
+                Array.Resize(ref Committed, cap);
             }
         }
 
@@ -280,7 +283,7 @@ namespace EveryNothing
             int id = Interlocked.Increment(ref Count) - 1;
             while (true)
             {
-                string[] nm = Name; int[] pa = Parent; byte[] fl = Flags; long[] sz = Size, mt = MTime, ct = CTime, at = ATime; uint[] ar = Attr;
+                string[] nm = Name; int[] pa = Parent; byte[] fl = Flags; long[] sz = Size, mt = MTime, ct = CTime, at = ATime; uint[] ar = Attr; byte[] cm = Committed;
                 if (id >= nm.Length) { Grow(id + 1024); continue; }
                 nm[id] = name;
                 pa[id] = parent;
@@ -293,22 +296,53 @@ namespace EveryNothing
                 // 期间若发生扩容，数组会被整体替换，写入可能落在旧数组上 → 重写一次
                 if (ReferenceEquals(nm, Name) && ReferenceEquals(pa, Parent) && ReferenceEquals(fl, Flags)
                     && ReferenceEquals(sz, Size) && ReferenceEquals(mt, MTime) && ReferenceEquals(ct, CTime)
-                    && ReferenceEquals(at, ATime) && ReferenceEquals(ar, Attr)) return id;
+                    && ReferenceEquals(at, ATime) && ReferenceEquals(ar, Attr) && ReferenceEquals(cm, Committed))
+                {
+                    Volatile.Write(ref Committed[id], 1);
+                    return id;
+                }
+            }
+        }
+
+        /// <summary>返回 [from, Count) 内从 from 起连续已提交的节点前缀末尾（用于扫描中生成一致快照）。</summary>
+        public int StablePrefix(int from)
+        {
+            if (from < 0) from = 0;
+            while (true)
+            {
+                int c = Volatile.Read(ref Count);
+                byte[] cm = Committed;
+                if (cm == null) return from;
+                int n = from;
+                int lim = Math.Min(c, cm.Length);
+                while (n < lim && Volatile.Read(ref cm[n]) != 0) n++;
+                if (n >= c) return n;
+                if (n >= cm.Length) continue;   // 期间扩容，重新读取新数组
+                return n;
             }
         }
 
         public FileIndex ToIndex()
         {
-            FileIndex idx = new FileIndex(Name.Length);
-            idx.Name = Name;
-            idx.Parent = Parent;
-            idx.Flags = Flags;
-            idx.Size = Size;
-            idx.MTime = MTime;
-            idx.CTime = CTime;
-            idx.ATime = ATime;
-            idx.Attr = Attr;
-            idx.Count = Count;
+            return ToIndex(Volatile.Read(ref Count));
+        }
+
+        /// <summary>生成只包含前 count 个已提交节点的快照；数组与 NodeStore 共享（避免扫描中频繁复制大数组）。</summary>
+        public FileIndex ToIndex(int count)
+        {
+            FileIndex idx = new FileIndex(1);
+            lock (sync)
+            {
+                idx.Name = Name;
+                idx.Parent = Parent;
+                idx.Flags = Flags;
+                idx.Size = Size;
+                idx.MTime = MTime;
+                idx.CTime = CTime;
+                idx.ATime = ATime;
+                idx.Attr = Attr;
+                idx.Count = Math.Max(0, Math.Min(count, Name.Length));
+            }
             return idx;
         }
     }

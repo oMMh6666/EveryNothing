@@ -35,6 +35,8 @@ namespace EveryNothing
         public int ScanThreads = 0;   // 0 = 自动（网络路径自动提高并发）
         public int SearchThreads = 0; // 0 = 自动（等于 CPU 核心数）
         public bool MatchPath = false;
+        /// <summary>资源管理器追踪：工具菜单勾选项，默认关闭；启用后跟踪资源管理器目录并在标准文件对话框中提供定位。</summary>
+        public bool ExplorerTrack = false;
         public int SortColumn = 0;    // 列 ID（见 SearchEngine.Col* 常量）
         public bool SortDesc = false;
         public bool ShowStatusBar = true;
@@ -59,6 +61,7 @@ namespace EveryNothing
                 new FileCategory("视频", "*.mp4;*.m4v;*.mkv;*.avi;*.mov;*.wmv;*.flv;*.f4v;*.rm;*.rmvb;*.mpg;*.mpeg;*.ts;*.m2ts;*.mts;*.3gp;*.3g2;*.webm;*.vob;*.ogv;*.asf;*.divx;*.mxf;*.m4s"),
                 new FileCategory("音频", "*.mp3;*.wav;*.flac;*.ape;*.aac;*.ogg;*.oga;*.wma;*.m4a;*.m4b;*.opus;*.alac;*.aiff;*.aif;*.amr;*.ac3;*.dts;*.mid;*.midi;*.mka;*.dsf;*.dff;*.wv"),
                 new FileCategory("代码", "*.cs;*.java;*.c;*.cc;*.cpp;*.cxx;*.h;*.hh;*.hpp;*.hxx;*.inl;*.m;*.mm;*.swift;*.go;*.rs;*.py;*.pyw;*.pyi;*.rb;*.php;*.js;*.jsx;*.ts;*.tsx;*.mjs;*.cjs;*.vue;*.svelte;*.html;*.htm;*.css;*.scss;*.sass;*.less;*.xml;*.json;*.jsonc;*.yaml;*.yml;*.toml;*.ini;*.cfg;*.conf;*.properties;*.sql;*.sh;*.bash;*.zsh;*.bat;*.cmd;*.ps1;*.psm1;*.psd1;*.lua;*.pl;*.pm;*.r;*.scala;*.kt;*.kts;*.groovy;*.gradle;*.dart;*.vb;*.fs;*.csproj;*.sln;*.vbproj;*.fsproj;*.asm;*.s;*.v;*.sv;*.vhd;*.vhdl;*.cmake;*.mk;*.proto;*.thrift;*.graphql;*.dockerfile"),
+                new FileCategory("压缩包", "*.zip;*.zipx;*.rar;*.7z;*.tar;*.gz;*.tgz;*.bz2;*.tbz;*.tbz2;*.xz;*.txz;*.zst;*.lz4;*.lzma;*.lz;*.z;*.cab;*.arj;*.lzh;*.lha;*.ace;*.iso;*.jar;*.war"),
                 new FileCategory("其他", ""),   // 留空 = 不属于以上任一分类的其余文件
             };
         }
@@ -197,6 +200,20 @@ namespace EveryNothing
             catch { c.Categories = defs; }
         }
 
+        /// <summary>重新读取同目录 config.json 的分类配置；返回分类顺序/名称/规则是否有变化。</summary>
+        public bool ReloadCategories()
+        {
+            List<FileCategory> old = new List<FileCategory>(Categories);
+            LoadCategories(this);
+            if (old.Count != Categories.Count) return true;
+            for (int i = 0; i < old.Count; i++)
+            {
+                if (!string.Equals(old[i].Name, Categories[i].Name, StringComparison.Ordinal)) return true;
+                if (!string.Equals(old[i].Patterns ?? "", Categories[i].Patterns ?? "", StringComparison.OrdinalIgnoreCase)) return true;
+            }
+            return false;
+        }
+
         /// <summary>按分类名生成查询用的分类过滤条件（null = 不过滤）。“其他”未配置具体格式时取其余分类的补集。</summary>
         public CompiledQuery.CategoryFilter BuildCategoryFilter(string name)
         {
@@ -271,6 +288,7 @@ namespace EveryNothing
                             case "search_threads": c.SearchThreads = ParseInt(v, 0); break;
                             case "scan_on_start": c.ScanOnStart = v == "1" || v.Equals("true", StringComparison.OrdinalIgnoreCase); break;
                             case "match_path": c.MatchPath = v == "1" || v.Equals("true", StringComparison.OrdinalIgnoreCase); break;
+                            case "explorer_track": c.ExplorerTrack = v == "1" || v.Equals("true", StringComparison.OrdinalIgnoreCase); break;
                             case "sort_by": c.SortColumn = Clamp(ParseInt(v, 0), 0, ColumnCount - 1); sawSortBy = true; break;
                             case "sort_column":
                                 if (!sawSortBy)
@@ -324,10 +342,8 @@ namespace EveryNothing
             if (!loaded || c.Roots.Count == 0)
             {
                 c.Roots.Clear();
-                if (Directory.Exists("W:\\")) c.Roots.Add("W:\\");
-                string profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-                if (!string.IsNullOrEmpty(profile) && Directory.Exists(profile))
-                    c.Roots.Add(profile.TrimEnd('\\') + "\\");
+                // 无配置时的默认索引根：只保留系统盘 C:\（存在时），不再自动加入 W:\ 和用户目录
+                if (Directory.Exists("C:\\")) c.Roots.Add("C:\\");
             }
             if (!sawColumns) c.Columns = new List<int> { 0, 1, 2, 5 };
             if (c.SortColumn < 0 || c.SortColumn >= ColumnCount) c.SortColumn = 0;
@@ -361,6 +377,7 @@ namespace EveryNothing
                 sb.AppendLine("scan_threads=" + ScanThreads);
                 sb.AppendLine("search_threads=" + SearchThreads);
                 sb.AppendLine("match_path=" + (MatchPath ? "1" : "0"));
+                sb.AppendLine("explorer_track=" + (ExplorerTrack ? "1" : "0"));
                 sb.AppendLine("sort_by=" + SortColumn);
                 sb.AppendLine("sort_desc=" + (SortDesc ? "1" : "0"));
                 sb.AppendLine("show_statusbar=" + (ShowStatusBar ? "1" : "0"));

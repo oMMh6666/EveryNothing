@@ -97,6 +97,11 @@ if (-not (Test-Path (Join-Path $ref 'System.Windows.Forms.dll'))) {
 Write-Host "编译器: $csc"
 Write-Host "引用库: $ref"
 
+# ---------- 2.5 构建原生 Hook 组件（方案 B） ----------
+Write-Host "构建原生 Hook 组件..."
+& (Join-Path $root 'native\build_native.ps1')
+if ($LASTEXITCODE -ne 0) { throw "原生组件构建失败 (exit $LASTEXITCODE)" }
+
 $sources = Get-ChildItem $src -Filter *.cs | ForEach-Object { $_.FullName }
 
 $cscArgs = @(
@@ -106,7 +111,11 @@ $cscArgs = @(
     "/win32icon:$ico",
     "/win32manifest:$(Join-Path $src 'app.manifest')",
     '/r:System.dll', '/r:System.Core.dll', '/r:System.Drawing.dll',
-    '/r:System.Windows.Forms.dll', '/r:Microsoft.VisualBasic.dll'
+    '/r:System.Windows.Forms.dll', '/r:Microsoft.VisualBasic.dll',
+    "/r:$(Join-Path $ref 'UIAutomationClient.dll')",
+    "/r:$(Join-Path $ref 'UIAutomationTypes.dll')",
+    "/r:$(Join-Path $ref 'WindowsBase.dll')",
+    "/r:$(Join-Path $ref 'Microsoft.CSharp.dll')"
 )
 $cscArgs += $sources
 Write-Host "参数数量: $($cscArgs.Count)"
@@ -117,5 +126,6 @@ if ($code -ne 0) { throw "编译失败 (exit $code)" }
 
 $fi = Get-Item $out
 Write-Host ("构建完成: {0}  ({1:N0} 字节)" -f $fi.FullName, $fi.Length)
+
 
 

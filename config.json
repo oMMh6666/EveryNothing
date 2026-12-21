@@ -1,11 +1,12 @@
 {
   "_说明": "文件类型分类配置：数组顺序即菜单栏顺序；patterns 为分号 ; 分隔的通配符（不区分大小写）；可在 工具→选项→编辑分类筛选 中修改，或手工改本文件后重启生效。其他 的 patterns 留空表示不属于其余分类的全部文件。",
   "categories": [
-    { "name": "文档", "patterns": "*.azw3;*.csv;*.doc;*.docm;*.docx;*.dot;*.dotx;*.dps;*.epub;*.et;*.markdown;*.md;*.mobi;*.odt;*.ofd;*.pdf;*.pps;*.ppsx;*.ppt;*.pptm;*.pptx;*.rtf;*.tex;*.txt;*.wps;*.wpt;*.xls;*.xlsb;*.xlsm;*.xlsx" },
-    { "name": "代码", "patterns": "*.asm;*.bash;*.bat;*.c;*.cc;*.cfg;*.cjs;*.cmake;*.cmd;*.conf;*.cpp;*.cs;*.csproj;*.css;*.cxx;*.dart;*.dockerfile;*.fs;*.fsproj;*.go;*.gradle;*.graphql;*.groovy;*.h;*.hh;*.hpp;*.htm;*.html;*.hxx;*.ini;*.inl;*.java;*.js;*.json;*.jsonc;*.jsx;*.kt;*.kts;*.less;*.lua;*.m;*.mjs;*.mk;*.mm;*.php;*.pl;*.pm;*.properties;*.proto;*.ps1;*.psd1;*.psm1;*.py;*.pyi;*.pyw;*.r;*.rb;*.rs;*.s;*.sass;*.scala;*.scss;*.sh;*.sln;*.sql;*.sv;*.svelte;*.swift;*.thrift;*.toml;*.ts;*.tsx;*.v;*.vb;*.vbproj;*.vhd;*.vhdl;*.vue;*.xml;*.yaml;*.yml;*.zsh" },
-    { "name": "图片", "patterns": "*.ai;*.arw;*.avif;*.bmp;*.cdr;*.cr2;*.cr3;*.dng;*.eps;*.gif;*.heic;*.heif;*.ico;*.jfif;*.jpeg;*.jpg;*.nef;*.orf;*.png;*.psb;*.psd;*.raw;*.rw2;*.sketch;*.svg;*.tga;*.tif;*.tiff;*.webp;*.xcf" },
-    { "name": "视频", "patterns": "*.3g2;*.3gp;*.asf;*.avi;*.divx;*.f4v;*.flv;*.m2ts;*.m4s;*.m4v;*.mkv;*.mov;*.mp4;*.mpeg;*.mpg;*.mts;*.mxf;*.ogv;*.rm;*.rmvb;*.ts;*.vob;*.webm;*.wmv" },
-    { "name": "音频", "patterns": "*.aac;*.ac3;*.aif;*.aiff;*.alac;*.amr;*.ape;*.dff;*.dsf;*.dts;*.flac;*.m4a;*.m4b;*.mid;*.midi;*.mka;*.mp3;*.oga;*.ogg;*.opus;*.wav;*.wma;*.wv" },
+    { "name": "文档", "patterns": "*.doc;*.docx;*.docm;*.dot;*.dotx;*.txt;*.rtf;*.odt;*.wps;*.wpt;*.pdf;*.ofd;*.xls;*.xlsx;*.xlsm;*.xlsb;*.csv;*.et;*.ppt;*.pptx;*.pptm;*.pps;*.ppsx;*.dps;*.md;*.markdown;*.epub;*.mobi;*.azw3;*.tex" },
+    { "name": "图片", "patterns": "*.jpg;*.jpeg;*.jfif;*.png;*.gif;*.bmp;*.tif;*.tiff;*.webp;*.ico;*.svg;*.psd;*.psb;*.ai;*.cdr;*.eps;*.raw;*.cr2;*.cr3;*.nef;*.arw;*.dng;*.orf;*.rw2;*.heic;*.heif;*.avif;*.tga;*.xcf;*.sketch" },
+    { "name": "视频", "patterns": "*.mp4;*.m4v;*.mkv;*.avi;*.mov;*.wmv;*.flv;*.f4v;*.rm;*.rmvb;*.mpg;*.mpeg;*.ts;*.m2ts;*.mts;*.3gp;*.3g2;*.webm;*.vob;*.ogv;*.asf;*.divx;*.mxf;*.m4s" },
+    { "name": "音频", "patterns": "*.mp3;*.wav;*.flac;*.ape;*.aac;*.ogg;*.oga;*.wma;*.m4a;*.m4b;*.opus;*.alac;*.aiff;*.aif;*.amr;*.ac3;*.dts;*.mid;*.midi;*.mka;*.dsf;*.dff;*.wv" },
+    { "name": "代码", "patterns": "*.cs;*.java;*.c;*.cc;*.cpp;*.cxx;*.h;*.hh;*.hpp;*.hxx;*.inl;*.m;*.mm;*.swift;*.go;*.rs;*.py;*.pyw;*.pyi;*.rb;*.php;*.js;*.jsx;*.ts;*.tsx;*.mjs;*.cjs;*.vue;*.svelte;*.html;*.htm;*.css;*.scss;*.sass;*.less;*.xml;*.json;*.jsonc;*.yaml;*.yml;*.toml;*.ini;*.cfg;*.conf;*.properties;*.sql;*.sh;*.bash;*.zsh;*.bat;*.cmd;*.ps1;*.psm1;*.psd1;*.lua;*.pl;*.pm;*.r;*.scala;*.kt;*.kts;*.groovy;*.gradle;*.dart;*.vb;*.fs;*.csproj;*.sln;*.vbproj;*.fsproj;*.asm;*.s;*.v;*.sv;*.vhd;*.vhdl;*.cmake;*.mk;*.proto;*.thrift;*.graphql;*.dockerfile" },
+    { "name": "压缩包", "patterns": "*.zip;*.zipx;*.rar;*.7z;*.tar;*.gz;*.tgz;*.bz2;*.tbz;*.tbz2;*.xz;*.txz;*.zst;*.lz4;*.lzma;*.lz;*.z;*.cab;*.arj;*.lzh;*.lha;*.ace;*.iso;*.jar;*.war" },
     { "name": "其他", "patterns": "" }
   ]
 }

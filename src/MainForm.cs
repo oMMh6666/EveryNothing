@@ -57,6 +57,14 @@ namespace EveryNothing
         private int cachedBaseNodesCount;            // cachedBaseOrder 已覆盖的节点前缀长度（实时追加的节点从该位置起增量并入）
         private volatile bool baseCacheDeadDirty;    // 实时补丁新增过墓碑，下次使用/刷新 base 缓存时剔除
         private volatile bool liveStructuralDirty;   // 实时补丁有新增/删除节点，需要清空分类缓存和上一轮结果
+        // 实时补丁的细粒度变化集合（由监听线程在 livePatchLock 内累积，UI 线程在 OnLiveIndexPatched 里取走）：
+        // 用来判断当前搜索结果到底有没有被这次补丁影响——没影响就不重建列表、不整窗刷新，避免列头闪烁和滚动条跳动
+        private readonly HashSet<int> liveDeadNodes = new HashSet<int>();
+        private readonly HashSet<int> liveAddedNodes = new HashSet<int>();
+        private readonly HashSet<int> liveMetaNodes = new HashSet<int>();
+        // 当前显示结果（非虚拟模式）的“节点号 → 行号”映射；结果集太大时为 null，走保守逻辑
+        private Dictionary<int, int> viewIdRow;
+        private const int ViewIdRowLimit = 50000;
         private bool searchInFlight;
         private bool liveRefreshPending;
         // 各分类下“空搜索框”的结果缓存（键 = FilterKey + 分类键 + 方向），清空搜索框时直接取用
@@ -128,7 +136,7 @@ namespace EveryNothing
         private TextBox search;
         private HeaderListView lv;
         private StatusStrip status;
-        private ToolStripStatusLabel stLeft, stMid, stRight;
+        private ToolStripStatusLabel stLeft, stScan, stMid, stRight;
 
         private ImageList icons;
         private readonly Dictionary<string, int> iconMap = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
@@ -346,6 +354,12 @@ namespace EveryNothing
             stLeft.AutoSize = false;
             stLeft.Width = Dpi.Scale(260);
             stLeft.TextAlign = ContentAlignment.MiddleLeft;
+            stScan = new ToolStripStatusLabel("");
+            stScan.AutoSize = true;
+            stScan.TextAlign = ContentAlignment.MiddleLeft;
+            stScan.Margin = new Padding(Dpi.Scale(12), 3, 0, 2);
+            stScan.ForeColor = Color.FromArgb(214, 110, 0);
+            stScan.Visible = false;
             stMid = new ToolStripStatusLabel("");
             stMid.Spring = true;
             stMid.TextAlign = ContentAlignment.MiddleLeft;
@@ -354,6 +368,7 @@ namespace EveryNothing
             stRight.Width = Dpi.Scale(130);
             stRight.TextAlign = ContentAlignment.MiddleRight;
             status.Items.Add(stLeft);
+            status.Items.Add(stScan);
             status.Items.Add(stMid);
             status.Items.Add(stRight);
 
@@ -1057,8 +1072,10 @@ namespace EveryNothing
                 }
             }
             catch { }
-            // Invalidate(true) + Update：整窗（含列头/滚动条）擦除重画，而不是只等局部失效
-            try { lv.Refresh(); } catch { }
+            // 只失效 ListView 客户区并立即重画：不能调用 Control.Refresh()/Invalidate(true)，那会带
+            // RDW_ALLCHILDREN 把自绘列头（SysHeader32 子窗口）也每次都重画一遍，造成列头周期性闪烁/撕裂。
+            // 列头只在列宽/列顺序/排序箭头真正变化时才重画。
+            try { lv.Invalidate(false); lv.Update(); } catch { }
         }
 
         private void ToggleColumn(int id)
@@ -1265,6 +1282,7 @@ namespace EveryNothing
                             progressiveInstalled = false;
                             Interlocked.Exchange(ref pendingProgressive, null);
                             stMid.Text = prog.Error != null ? "扫描失败：" + prog.Error : "扫描已取消";
+                            UpdateScanStatusLabel();
                         }));
                     }
                     catch { }
@@ -1293,6 +1311,7 @@ namespace EveryNothing
             th.Priority = ThreadPriority.BelowNormal;
             scanThread = th;
             th.Start();
+            UpdateScanStatusLabel();
         }
 
         private sealed class ProgressiveSnap
@@ -1356,6 +1375,8 @@ namespace EveryNothing
             index = ni;
             indexDirty = false;
             liveStructuralDirty = false;
+            viewIdRow = null;
+            lock (livePatchLock) { liveDeadNodes.Clear(); liveAddedNodes.Clear(); liveMetaNodes.Clear(); }
             lastResultOrder = null;
             lastResultQuery = null;
             lastResultIndex = null;
@@ -1412,7 +1433,8 @@ namespace EveryNothing
                 int changed = 0;
                 int patchOldCount = idx.Count;
                 bool deadChanged = false;
-                try { changed = LivePatch.Apply(idx, paths, out needFull, out patchOldCount, out deadChanged); }
+                LivePatch.PatchDetail detail = new LivePatch.PatchDetail();
+                try { changed = LivePatch.Apply(idx, paths, out needFull, out patchOldCount, out deadChanged, detail); }
                 catch (Exception ex) { changed = 0; DebugDiag.Report(ex, "LivePatch.Apply(paths=" + (paths == null ? 0 : paths.Length) + ")"); }
                 if (needFull) OnWatcherOverflow();
                 if (changed == 0 && paths != null && paths.Length > 0)
@@ -1436,6 +1458,9 @@ namespace EveryNothing
                         lock (baseCacheLock) baseCacheDeadDirty = true;
                     }
                     if (deadChanged || idx.Count != patchOldCount) liveStructuralDirty = true;
+                    for (int i = 0; i < detail.DeadIds.Count; i++) liveDeadNodes.Add(detail.DeadIds[i]);
+                    for (int i = 0; i < detail.AddedIds.Count; i++) liveAddedNodes.Add(detail.AddedIds[i]);
+                    for (int i = 0; i < detail.MetaIds.Count; i++) liveMetaNodes.Add(detail.MetaIds[i]);
                     indexDirty = true;
                     unchecked { liveChangeVersion++; }
                     DebugDiag.Trace("live", "应用本机变化 changed=" + changed + "，dead=" + deadChanged + "，count=" + patchOldCount + "→" + idx.Count + "，paths=" + (paths == null ? 0 : paths.Length) + "，first=" + (paths != null && paths.Length > 0 ? paths[0] : ""));
@@ -1584,27 +1609,45 @@ namespace EveryNothing
                 {
                     bool structural = liveStructuralDirty;
                     liveStructuralDirty = false;
-                    if (structural)
+                    HashSet<int> deadSnap = null, addedSnap = null, metaSnap = null;
+                    lock (livePatchLock)
                     {
-                        // 只有节点增删才让分类缓存和上一轮结果失效；仅修改大小/时间等元数据时保留，
-                        // 这样清空搜索框仍直接命中已排序的 base 缓存，不必每次实时补丁都重扫 500 万条。
-                        // cachedNameOrder 保留为前缀顺序，尾部实时新增节点由搜索结果合并逻辑增量补上。
-                        lock (categoryBaseLock) { categoryBaseCache.Clear(); }
-                        lastResultOrder = null;
-                        lastResultQuery = null;
-                        lastResultIndex = null;
+                        if (liveDeadNodes.Count > 0) deadSnap = new HashSet<int>(liveDeadNodes);
+                        if (liveAddedNodes.Count > 0) addedSnap = new HashSet<int>(liveAddedNodes);
+                        if (liveMetaNodes.Count > 0) metaSnap = new HashSet<int>(liveMetaNodes);
+                        liveDeadNodes.Clear();
+                        liveAddedNodes.Clear();
+                        liveMetaNodes.Clear();
                     }
+                    // 有节点增删时分类缓存失效；仅修改大小/时间等元数据时保留，
+                    // 这样清空搜索框仍直接命中已排序的 base 缓存，不必每次实时补丁都重扫 500 万条。
+                    // cachedNameOrder 保留为前缀顺序，尾部实时新增节点由搜索结果合并逻辑增量补上。
+                    if (structural) lock (categoryBaseLock) { categoryBaseCache.Clear(); }
                     SyncBaseCache(idx);
                     string when = idx.ScannedAt > 0 ? new DateTime(idx.ScannedAt).ToString("MM-dd HH:mm") : "?";
-                    stMid.Text = "索引已更新：" + idx.Count.ToString("N0") + " 项  " + when;
-                    // 只是文件大小/时间等元数据变化（节点无增删），且当前按名称排序：
-                    // 匹配结果和顺序都不会变，只需重取可见页重绘来刷新“大小/修改时间”等列，
-                    // 不需要把几百万条结果重新套用一遍（省掉每次实时补丁几十毫秒的界面刷新）。
-                    if (!structural && sortCol == 0)
+                    string mid = "索引已更新：" + idx.Count.ToString("N0") + " 项  " + when;
+                    if (stMid.Text != mid) stMid.Text = mid;
+                    // 判断这次补丁是否需要重建当前列表：
+                    //  - 元数据变化（大小/时间/属性）且按名称排序：匹配结果和顺序都不变，只刷新受影响的行；
+                    //  - 节点增删但新增/删除的节点都不在当前结果里：当前结果和顺序也不变，不重建列表、不整窗刷新
+                    //    （以前只要有一批本机文件增删就无条件 DoSearch + Clear/逐条重灌 + 多次整窗 Refresh，
+                    //      表现为列头隔一会儿闪一下、滚动条跟着跳动）。
+                    //  - 按其他列排序（大小/时间等）时排序键可能依赖元数据/新节点，保守走重搜。
+                    bool needSearch;
+                    if (sortCol != 0) needSearch = true;
+                    else if (!structural) needSearch = false;
+                    else needSearch = LivePatchAffectsCurrentResults(idx, deadSnap, addedSnap);
+                    if (!needSearch)
                     {
-                        try { if (lv != null && lv.IsHandleCreated) { ForceVisibleRedraw(-1); SchedulePaintFix(); } } catch { }
+                        ApplyLiveMetadataToRows(metaSnap);
+                        if (structural)
+                            DebugDiag.Trace("live", "实时补丁未影响当前结果（added=" + (addedSnap == null ? 0 : addedSnap.Count)
+                                + "，dead=" + (deadSnap == null ? 0 : deadSnap.Count) + "），跳过列表重建");
                         return;
                     }
+                    lastResultOrder = null;
+                    lastResultQuery = null;
+                    lastResultIndex = null;
                     keepViewOnNextSearch = true;
                     DoSearch(true);
                 }
@@ -1614,6 +1657,83 @@ namespace EveryNothing
         }
 
         private bool liveRefreshQueued;
+
+        /// <summary>UI 线程：判断这批实时补丁（新增/删除节点）是否会改变当前显示的结果集。
+        /// 只有在当前结果就是当前查询、当前索引、按名称升序的完整结果时才做精确判断，其余情况保守返回 true（重搜）。</summary>
+        private bool LivePatchAffectsCurrentResults(FileIndex idx, HashSet<int> deadSnap, HashSet<int> addedSnap)
+        {
+            if (lastResultOrder == null || lastResultQuery == null || lastResultIndex == null) return true;
+            if (!ReferenceEquals(lastResultIndex, idx) || !ReferenceEquals(viewSourceIndex, idx)) return true;
+            if (!ReferenceEquals(view, lastResultOrder)) return true;
+            if (sortCol != 0 || lastResultSortCol != 0) return true;
+            CompiledQuery q = lastResultQuery;
+            if (addedSnap != null && addedSnap.Count > 0)
+            {
+                foreach (int id in addedSnap)
+                {
+                    if ((uint)id >= (uint)idx.Count) continue;
+                    try { if (q.Match(idx, id)) return true; } catch { return true; }
+                }
+            }
+            if (deadSnap != null && deadSnap.Count > 0)
+            {
+                Dictionary<int, int> map = viewIdRow;
+                if (map == null) return true;   // 大结果集没有行号映射，保守处理
+                foreach (int id in deadSnap)
+                    if (map.ContainsKey(id)) return true;
+            }
+            return false;
+        }
+
+        /// <summary>UI 线程：把实时补丁修改了元数据（大小/时间/属性）的行就地刷新，不重建列表、不刷新列头。
+        /// 元数据变化全部不在当前结果里时什么都不做。</summary>
+        private void ApplyLiveMetadataToRows(HashSet<int> meta)
+        {
+            if (lv == null || !lv.IsHandleCreated) return;
+            if (meta == null || meta.Count == 0) return;
+            try
+            {
+                Dictionary<int, int> map = viewIdRow;
+                if (map == null || view == null || !ReferenceEquals(viewSourceIndex, index)) return;
+                if (lv.VirtualMode)
+                {
+                    // 虚拟模式（大结果集）没有预先建好的行对象：只对可见页重取行数据并重画客户区（不含列头）
+                    ForceVisibleRedraw(-1);
+                    SchedulePaintFix();
+                    return;
+                }
+                List<int> rows = new List<int>();
+                foreach (int id in meta)
+                {
+                    int r;
+                    if (map.TryGetValue(id, out r)) rows.Add(r);
+                }
+                if (rows.Count == 0) return;
+                rows.Sort();
+                int cols = lv.Columns.Count;
+                int cnt = lv.Items.Count;
+                for (int k = 0; k < rows.Count; k++)
+                {
+                    int row = rows[k];
+                    if (row < 0 || row >= cnt) continue;
+                    try
+                    {
+                        ListViewItem old = lv.Items[row];
+                        ListViewItem fresh = BuildItem(row, cols);
+                        if (old == null || fresh == null) continue;
+                        if (old.Text != fresh.Text) old.Text = fresh.Text;
+                        try { if (old.ImageIndex != fresh.ImageIndex) old.ImageIndex = fresh.ImageIndex; } catch { }
+                        int sub = Math.Min(old.SubItems.Count, fresh.SubItems.Count);
+                        for (int c = 1; c < sub; c++)
+                        {
+                            if (old.SubItems[c].Text != fresh.SubItems[c].Text) old.SubItems[c].Text = fresh.SubItems[c].Text;
+                        }
+                    }
+                    catch { }
+                }
+            }
+            catch (Exception ex) { DebugDiag.Report(ex, "ApplyLiveMetadataToRows"); }
+        }
 
         /// <summary>把实时补丁造成的节点增删增量合并进“空搜索框”升序缓存，避免清空搜索框时重扫几百万条。
         /// 只在 UI 线程调用。</summary>
@@ -1756,6 +1876,8 @@ namespace EveryNothing
                 baseCacheDeadDirty = false;
             }
             liveStructuralDirty = false;
+            viewIdRow = null;
+            lock (livePatchLock) { liveDeadNodes.Clear(); liveAddedNodes.Clear(); liveMetaNodes.Clear(); }
             lock (categoryBaseLock) { categoryBaseCache.Clear(); }
             lastResultOrder = null;
             lastResultQuery = null;
@@ -2119,6 +2241,18 @@ namespace EveryNothing
             firstResultsShown = true;
             view = order;
             viewSourceIndex = sourceIndex;
+            // 维护“节点号 → 行号”映射（结果集不大时），实时补丁据此判断墓碑节点是否在当前结果里、元数据变化的行号
+            try
+            {
+                if (order.Length <= ViewIdRowLimit)
+                {
+                    Dictionary<int, int> m = new Dictionary<int, int>(order.Length);
+                    for (int i = 0; i < order.Length; i++) m[order[i]] = i;
+                    viewIdRow = m;
+                }
+                else viewIdRow = null;
+            }
+            catch { viewIdRow = null; }
             // 把旧选中节点映射到新结果里的行号（只选中刷新后仍然存在的那些节点）
             List<int> restoreSelection = null;
             if (selectedNodes != null && selectedNodes.Count > 0 && order.Length > 0)
@@ -2364,6 +2498,7 @@ namespace EveryNothing
 
         private void UpdateStatusText()
         {
+            UpdateScanStatusLabel();
             if (index == null)
             {
                 if (loadingIndex) stLeft.Text = "加载数据库…";
@@ -2393,6 +2528,28 @@ namespace EveryNothing
             try { if (lv.IsHandleCreated && view.Length > 0) sel = Native.GetSelectedCount(lv.Handle); } catch { }
             string right = sel > 1 ? "选中 " + sel.ToString("N0") + " 项" : "";
             if (stRight.Text != right) stRight.Text = right;
+        }
+
+        /// <summary>扫描（含后台全量重建）进行中时在状态栏显著提示，结果不完整；结束后自动隐藏。</summary>
+        private void UpdateScanStatusLabel()
+        {
+            try
+            {
+                if (stScan == null) return;
+                bool scanning = (progress != null && !progress.Finished) || (scanThread != null && scanThread.IsAlive);
+                if (scanning)
+                {
+                    const string msg = "正在扫描中，目前结果不完整…";
+                    if (stScan.Text != msg) stScan.Text = msg;
+                    if (!stScan.Visible) stScan.Visible = true;
+                }
+                else if (stScan.Visible)
+                {
+                    stScan.Visible = false;
+                    stScan.Text = "";
+                }
+            }
+            catch { }
         }
 
         private string TypeName(string name, bool isDir)
@@ -3359,6 +3516,18 @@ namespace EveryNothing
         private static extern IntPtr BeginPaint(IntPtr h, out PAINTSTRUCT ps);
         [DllImport("user32.dll")]
         private static extern bool EndPaint(IntPtr h, ref PAINTSTRUCT ps);
+        [DllImport("gdi32.dll")]
+        private static extern IntPtr CreateCompatibleDC(IntPtr hdc);
+        [DllImport("gdi32.dll")]
+        private static extern IntPtr CreateCompatibleBitmap(IntPtr hdc, int w, int h);
+        [DllImport("gdi32.dll")]
+        private static extern IntPtr SelectObject(IntPtr hdc, IntPtr obj);
+        [DllImport("gdi32.dll")]
+        private static extern bool DeleteObject(IntPtr obj);
+        [DllImport("gdi32.dll")]
+        private static extern bool DeleteDC(IntPtr hdc);
+        [DllImport("gdi32.dll")]
+        private static extern bool BitBlt(IntPtr dst, int x, int y, int w, int h, IntPtr src, int sx, int sy, int rop);
 
         [StructLayout(LayoutKind.Sequential)]
         internal struct Rect4 { public int L, T, R, B; }
@@ -3730,7 +3899,44 @@ namespace EveryNothing
         {
             PAINTSTRUCT ps;
             IntPtr hdc = BeginPaint(m.HWnd, out ps);
-            try { PaintHeaderTo(hdc); } catch { }
+            try
+            {
+                IntPtr hdr = m.HWnd != IntPtr.Zero ? m.HWnd : headerHwnd;
+                Rect4 rc;
+                int w = 0, h = 0;
+                if (hdr != IntPtr.Zero && GetClientRect(hdr, out rc)) { w = rc.R - rc.L; h = rc.B - rc.T; }
+                if (hdc != IntPtr.Zero && w > 0 && h > 0)
+                {
+                    // 离屏位图双缓冲：先把整张列头画到内存位图，再一次性 BitBlt 到屏幕，
+                    // 不再直画屏幕（逐列 FillRectangle/DrawText），避免局部撕裂纹/闪烁
+                    IntPtr mem = CreateCompatibleDC(hdc);
+                    IntPtr bmp = mem != IntPtr.Zero ? CreateCompatibleBitmap(hdc, w, h) : IntPtr.Zero;
+                    if (mem != IntPtr.Zero && bmp != IntPtr.Zero)
+                    {
+                        IntPtr old = SelectObject(mem, bmp);
+                        try
+                        {
+                            PaintHeaderTo(mem);
+                            // 整块列头一次性拷回屏幕：不读 PAINTSTRUCT.rcPaint（该结构的托管布局容易读错，
+                            // 一旦读到空区域就什么都不画，列头直接空白）。列头只有几十像素高，整块拷贝开销可忽略。
+                            BitBlt(hdc, 0, 0, w, h, mem, 0, 0, 0x00CC0020);
+                        }
+                        finally
+                        {
+                            SelectObject(mem, old);
+                            DeleteObject(bmp);
+                            DeleteDC(mem);
+                        }
+                    }
+                    else
+                    {
+                        if (bmp != IntPtr.Zero) { try { DeleteObject(bmp); } catch { } }
+                        if (mem != IntPtr.Zero) { try { DeleteDC(mem); } catch { } }
+                        PaintHeaderTo(hdc);
+                    }
+                }
+            }
+            catch { }
             EndPaint(m.HWnd, ref ps);
             m.Result = IntPtr.Zero;
         }

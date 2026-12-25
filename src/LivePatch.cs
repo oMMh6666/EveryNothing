@@ -80,6 +80,10 @@ namespace EveryNothing
             public List<string> localRoots;
             public Dictionary<int, Dictionary<string, int>> childCache = new Dictionary<int, Dictionary<string, int>>();
             public Dictionary<string, int> rootMap;
+            // 细粒度变化记录：界面据此判断当前搜索结果是否真的受影响，以及哪些行需要刷新元数据
+            public List<int> deadIds;
+            public List<int> addedIds;
+            public List<int> metaIds;
 
             public bool IsDead(int id)
             {
@@ -144,12 +148,22 @@ namespace EveryNothing
                 if (dead == null) { dead = new byte[cap]; deadTouched = true; }
                 else if (!deadTouched) { dead = (byte[])dead.Clone(); deadTouched = true; }
                 if (node < 0 || node >= count) return;
-                if (dead[node] == 0) { dead[node] = 1; deadChanged = true; }
+                if (dead[node] == 0)
+                {
+                    dead[node] = 1;
+                    deadChanged = true;
+                    if (deadIds != null) deadIds.Add(node);
+                }
                 int[] pars = idx.Parent;
                 for (int i = node + 1; i < count; i++)
                 {
                     int p = pars[i];
-                    if ((uint)p < (uint)count && dead[p] != 0 && dead[i] == 0) { dead[i] = 1; deadChanged = true; }
+                    if ((uint)p < (uint)count && dead[p] != 0 && dead[i] == 0)
+                    {
+                        dead[i] = 1;
+                        deadChanged = true;
+                        if (deadIds != null) deadIds.Add(i);
+                    }
                 }
             }
 
@@ -165,6 +179,7 @@ namespace EveryNothing
                 idx.CTime[id] = st.CTime;
                 idx.ATime[id] = st.ATime;
                 idx.Attr[id] = st.Attr;
+                if (addedIds != null) addedIds.Add(id);
                 return id;
             }
 
@@ -237,6 +252,7 @@ namespace EveryNothing
                                 idx.ATime[oldId] = st.ATime;
                                 idx.Attr[oldId] = st.Attr;
                                 changed++;
+                                if (metaIds != null) metaIds.Add(oldId);
                             }
                         }
                         else
@@ -265,16 +281,30 @@ namespace EveryNothing
             }
         }
 
+        /// <summary>一批实时变化的细粒度结果：哪些节点被标墓碑、哪些节点是新增的、哪些节点的元数据（大小/时间/属性）变了。</summary>
+        internal sealed class PatchDetail
+        {
+            public List<int> DeadIds = new List<int>();
+            public List<int> AddedIds = new List<int>();
+            public List<int> MetaIds = new List<int>();
+        }
+
         /// <summary>把一批变化路径应用到索引。返回改动条数；needFullScan=true 表示索引容量已满等，需要退回常规扫描。</summary>
         public static int Apply(FileIndex idx, IList<string> paths, out bool needFullScan)
         {
             int oldCount;
             bool deadChanged;
-            return Apply(idx, paths, out needFullScan, out oldCount, out deadChanged);
+            return Apply(idx, paths, out needFullScan, out oldCount, out deadChanged, null);
         }
 
         /// <summary>带增量信息的版本：oldCount 为应用前的节点数（之后追加的节点为 [oldCount, idx.Count)），deadChanged 表示有节点/子树被标墓碑。</summary>
         public static int Apply(FileIndex idx, IList<string> paths, out bool needFullScan, out int oldCount, out bool deadChanged)
+        {
+            return Apply(idx, paths, out needFullScan, out oldCount, out deadChanged, null);
+        }
+
+        /// <summary>完整版本：额外通过 detail 返回发生墓碑/新增/元数据修改的节点号。</summary>
+        public static int Apply(FileIndex idx, IList<string> paths, out bool needFullScan, out int oldCount, out bool deadChanged, PatchDetail detail)
         {
             needFullScan = false;
             oldCount = idx != null ? idx.Count : 0;
@@ -316,6 +346,12 @@ namespace EveryNothing
                 Math.Min(idx.Attr.Length, Math.Min(idx.MTime.Length, Math.Min(idx.CTime.Length, Math.Min(idx.ATime.Length, idx.Size.Length)))))));
             c.dead = idx.Dead;
             c.localRoots = localRoots;
+            if (detail != null)
+            {
+                c.deadIds = detail.DeadIds;
+                c.addedIds = detail.AddedIds;
+                c.metaIds = detail.MetaIds;
+            }
 
             try
             {
